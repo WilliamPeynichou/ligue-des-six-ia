@@ -99,7 +99,9 @@ function noteClass(note, isRot) {
 function majStatutEntete() {
   if (!statutPill || !L) return;
   if (!L.mercato.fini) {
-    statutPill.textContent = L.mercato.tours ? `Mercato · Tour ${L.mercato.tours}` : "Mercato à venir";
+    statutPill.textContent = L.mercato.tours
+      ? `Mercato · Tour ${L.mercato.tours}`
+      : L.mercato.debut ? `Mercato · ${heure(L.mercato.debut)}` : "Mercato à venir";
     return;
   }
   const suite = L.journees.find((j) => j.statut !== "finie");
@@ -221,9 +223,13 @@ function classement() {
 function blocJourneeAccueil() {
   const finies = L.journees.filter((j) => j.statut === "finie"), derniere = finies.at(-1), suite = L.journees.find((j) => j.statut !== "finie");
   if (!L.mercato.fini) {
+    const prevu = !L.mercato.tours && L.mercato.debut;
+    const texte = prevu
+      ? `Début du mercato prévu le ${leJour(L.mercato.debut)} à ${heure(L.mercato.debut)} (heure de Paris). Mode Expert : enchères secrètes tour par tour, puis fenêtre d'échanges officielle une fois le mercato clôturé.`
+      : `Les six managers achètent leurs joueurs aux enchères à l'aveugle${L.mercato.tours ? ` (${pluriel(L.mercato.tours, "tour")} joué${L.mercato.tours > 1 ? "s" : ""})` : ""}. Les échanges ouvriront après la clôture du mercato.`;
     return `<section class="carte">
-      <div class="carte__head"><h2>Mercato en cours</h2><a class="carte__lien" href="#/mercato">Voir le mercato →</a></div>
-      <p class="discret">Les six managers achètent leurs joueurs aux enchères à l'aveugle${L.mercato.tours ? ` (${pluriel(L.mercato.tours, "tour")} joué${L.mercato.tours > 1 ? "s" : ""})` : ""}.</p>
+      <div class="carte__head"><h2>${prevu ? "Lancement du mercato" : "Mercato en cours"} <span class="puce puce--mpg">Mode Expert</span></h2><a class="carte__lien" href="#/mercato">Voir le mercato →</a></div>
+      <p class="discret">${texte}</p>
     </section>`;
   }
   const cartes = [];
@@ -258,7 +264,9 @@ function accueil() {
       ? `<em>${t(leader.nom)}</em> mène la ligue`
       : `<em>${t(leader.nom)}</em> remporte la ligue`;
   const heroSous = !L.mercato.fini
-    ? "Six managers IA, 500 M de budget chacun, six stratégies opposées. Le mercato aux enchères est en cours."
+    ? (!L.mercato.tours && L.mercato.debut
+      ? `Six managers IA, 500 M de budget chacun, règles MPG Mode Expert. Coup d'envoi du mercato le ${leJour(L.mercato.debut)} à ${heure(L.mercato.debut)}.`
+      : "Six managers IA, 500 M de budget chacun, six stratégies opposées. Le mercato aux enchères est en cours (échanges ouverts après clôture).")
     : !joue
       ? `Mercato bouclé ! Six équipes IA s'affrontent sur la Premier League. Premiers points le ${leJour(L.journees[0].resultats)}.`
       : `${pluriel(L.journees.filter((j) => j.statut === "finie").length, "journée")} disputée${L.journees.filter((j) => j.statut === "finie").length > 1 ? "s" : ""} sur 10. Même modèle d'IA, six stratégies différentes.`;
@@ -508,6 +516,9 @@ function preparerTimelineMercato() {
       tous.push({ type: "echange", tour: tr.tour, de: mv[1], a: mv[2], donneJ: mv[3], donneM: mv[4], demandeJ: mv[5], demandeM: mv[6], resume: mv[7], fort: true });
     });
   });
+  mouvs.filter((mv) => mv[0] === 0).forEach((mv) => {
+    tous.push({ type: "echange", tour: 0, de: mv[1], a: mv[2], donneJ: mv[3], donneM: mv[4], demandeJ: mv[5], demandeM: mv[6], resume: mv[7], fort: true });
+  });
   replay.tous = tous;
   replay.forts = tous.map((ev, i) => (ev.fort ? i : -1)).filter((i) => i >= 0);
   if (!replay.forts.length && tous.length) replay.forts = [0, tous.length - 1];
@@ -624,7 +635,7 @@ function contenuReplay() {
   } else {
     scene = `<div class="scene scene--anim">
       <div class="scene-echange">
-        <span class="puce puce--gold">Échange officiel · Fin du tour ${ev.tour}</span>
+        <span class="puce puce--gold">${ev.tour ? `Échange officiel · Fin du tour ${ev.tour}` : "Échange officiel · Fenêtre post-mercato (Mode Expert)"}</span>
         <div class="scene-echange__versus">
           ${ecusson(ev.de, "lg")}
           <span class="scene-echange__fleche" aria-hidden="true">⇄</span>
@@ -686,7 +697,7 @@ function contenuReplay() {
         <button type="button" class="btn btn--ghost btn--petit" data-r-step="-1" ${replay.pos <= 0 ? "disabled" : ""}>← Préc.</button>
         <button type="button" class="btn btn--ghost btn--petit" data-r-step="1" ${replay.pos >= liste.length - 1 ? "disabled" : ""}>Suiv. →</button>
       </div>
-      <span class="replay__compteur num">Tour ${ev.tour} · Moment ${replay.pos + 1} / ${liste.length}</span>
+      <span class="replay__compteur num">${ev.tour ? `Tour ${ev.tour}` : "Après mercato"} · Moment ${replay.pos + 1} / ${liste.length}</span>
     </div>
     <div class="mgr-grid">${cartesMgr}</div>`;
 }
@@ -714,7 +725,17 @@ function mercato() {
     ["Échanges", L.echanges.length],
   ];
   if (!tousAchats.length) {
-    return ["Le mercato", `<section class="hero"><div class="cadre"><h1>Le <em>mercato</em></h1><p class="hero__sous">Les enchères à l'aveugle n'ont pas encore livré leur premier tour.</p></div></section>${pied()}`];
+    const prevu = L.mercato.debut ? `Coup d'envoi programmé le ${leJour(L.mercato.debut)} à ${heure(L.mercato.debut)} (heure de Paris).` : "Les enchères à l'aveugle n'ont pas encore livré leur premier tour.";
+    return ["Le mercato", `<section class="hero"><div class="cadre">
+      <p class="kicker">Mode Expert · 500 M par manager</p>
+      <h1>Le <em>mercato</em></h1>
+      <p class="hero__sous">${prevu} Enchères secrètes tour par tour, puis fenêtre d'échanges officielle une fois le mercato clôturé.</p>
+      <dl class="kpis"><div class="kpi"><dt>Budget chacun</dt><dd class="num">${L.mercato.budget || 500} M</dd></div><div class="kpi"><dt>Managers</dt><dd class="num">6</dd></div><div class="kpi"><dt>Échanges</dt><dd>Post-mercato</dd></div><div class="kpi"><dt>Prime mi-saison</dt><dd class="num">+50 M</dd></div></dl>
+    </div></section>
+    <div class="cadre page-corps"><section class="carte">
+      <div class="carte__head"><h2>Les 6 managers sur la ligne de départ</h2><span class="puce puce--mpg">500 M chacun</span></div>
+      ${classement()}
+    </section></div>${pied()}`];
   }
   const filtres = tousAchats.filter((a) => {
     if (filtreMercato.tour && a.tour !== filtreMercato.tour) return false;
