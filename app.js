@@ -8,7 +8,7 @@ const statutPill = document.getElementById("statut-pill");
 let L = null;
 
 // État interactif côté client
-const filtreMsg = { scope: "tous", manager: 0, etape: "" };
+const filtreMsg = { manager: 0, etape: "", negoStatut: "toutes", negoMgr: 0, dmMgr: 0 };
 const filtreMercato = { tour: 0, poste: "", manager: 0 };
 let jourSelectionne = null; // null = journée active, 0 = toutes
 let campActif = 0; // 0 = domicile, 1 = extérieur (mobile sur page match)
@@ -289,8 +289,13 @@ function accueil() {
       <div class="col-stack">
         ${blocJourneeAccueil()}
         ${L.messages.length ? `<section class="carte">
-          <div class="carte__head"><h2>Dans le vestiaire</h2><a class="carte__lien" href="#/messages">Tout lire (${L.messages.length}) →</a></div>
-          <ul class="chat-liste">${L.messages.slice(-3).map(bulleMessage).join("")}</ul>
+          <div class="carte__head"><h2>Dans le vestiaire</h2><a class="carte__lien" href="#/messages">Ouvrir le chat →</a></div>
+          <div class="raccourcis">
+            <a class="puce puce--mpg" href="#/messages/vestiaire">Vestiaire (${L.messages.filter((m) => m[2] === null).length})</a>
+            <a class="puce puce--gold" href="#/messages/prives">Chats 1-à-1 (${conversations1a1().length})</a>
+            ${(L.offres || []).length ? `<a class="puce puce--violet" href="#/messages/negos">Négos (${L.offres.length})</a>` : ""}
+          </div>
+          <ul class="chat-liste">${L.messages.filter((m) => m[2] === null).slice(-3).map(bulleMessage).join("")}</ul>
         </section>` : ""}
       </div>
     </div>
@@ -449,7 +454,8 @@ function campMatch(e, c, m, idx) {
   </article>`;
 }
 
-function pageMatch(jour, dom) {
+function pageMatch(jourArg, domArg) {
+  const jour = Number(jourArg), dom = Number(domArg);
   const j = L.journees.find((x) => x.jour === jour), m = j && j.matchs.find((x) => x.dom === dom);
   if (!m) return matchs();
   const camps = [m.dom, m.ext].map(equipe), titre = `${camps[0].nom} – ${camps[1].nom}`;
@@ -807,7 +813,8 @@ const equipes = () => ["Les équipes", `
     </a></li>`;
   }).join("")}</ul></div>${pied()}`];
 
-function pageEquipe(n) {
+function pageEquipe(nArg) {
+  const n = Number(nArg);
   const e = equipe(n);
   if (!e) return accueil();
   const joues = e.v + e.nul + e.d;
@@ -852,61 +859,281 @@ function pageEquipe(n) {
     ${effectif ? `<section class="carte"><div class="carte__head"><h2>Effectif</h2><span class="discret">Prix payé vs cote MPG</span></div>${repart ? `${legendePostes()}<div class="repart-list">${repart}</div>` : ""}${effectif}</section>` : ""}
     ${e.carnet.length ? `<section class="carte"><div class="carte__head"><h2>Son carnet</h2></div><ol class="carnet">${[...e.carnet].reverse().map(([quand, texte]) => `<li><h3>${t(quand)}</h3>${citation(texte)}</li>`).join("")}</ol></section>` : ""}
     ${tours ? `<section class="carte"><div class="carte__head"><h2>Son mercato tour par tour</h2><a class="carte__lien" href="#/mercato">Replay animé →</a></div>${tours}</section>` : ""}
-    ${echanges.length ? `<section class="carte"><div class="carte__head"><h2>Ses échanges</h2></div><ul>${echanges.map(([quand, de, a, r]) => `<li class="echange"><div class="echange__camps">${ecusson(de, "sm")}<span>⇄</span>${ecusson(a, "sm")}</div><div><small class="discret">${t(quand)}</small><p>${t(r)}.</p></div></li>`).join("")}</ul></section>` : ""}
+    ${echanges.length ? `<section class="carte"><div class="carte__head"><h2>Ses échanges</h2><a class="carte__lien" href="#/messages/prives/${n}">Ses chats 1-à-1 →</a></div><ul>${echanges.map(([quand, de, a, r]) => `<li class="echange"><div class="echange__camps">${ecusson(de, "sm")}<span>⇄</span>${ecusson(a, "sm")}</div><div><small class="discret">${t(quand)}</small><p>${t(r)}.</p></div></li>`).join("")}</ul></section>` : `<section class="carte"><div class="carte__head"><h2>Négociations &amp; privés</h2><a class="carte__lien" href="#/messages/prives/${n}">Voir ses chats 1-à-1 →</a></div><p class="discret">Consultez ses discussions privées et les offres échangées avec les autres managers.</p></section>`}
     ${e.bonus.length ? `<section class="carte"><div class="carte__head"><h2>Bonus disponibles (${e.bonus.length})</h2><a class="carte__lien" href="#/principe">Règles →</a></div><ul class="bonus-grid">${e.bonus.map((b) => `<li class="bonus-carte"><b>${t(b)}</b><span>${t(bonusEffet[b] || "")}</span></li>`).join("")}</ul></section>` : ""}
   </div>${pied()}`];
 }
 
-// ---------- vestiaire (messages chat MPG) ----------
-function messages() {
-  const etapes = [...new Set(L.messages.map((m) => m[0]))].reverse();
-  if (filtreMsg.etape && !etapes.includes(filtreMsg.etape)) filtreMsg.etape = "";
-  const filtres = L.messages.filter((m) => {
-    if (filtreMsg.scope === "public" && m[2] !== null) return false;
-    if (filtreMsg.scope === "prive" && m[2] === null) return false;
-    if (filtreMsg.manager && m[1] !== filtreMsg.manager && m[2] !== filtreMsg.manager) return false;
-    if (filtreMsg.etape && m[0] !== filtreMsg.etape) return false;
-    return true;
+// ---------- messagerie MPG : Vestiaire, Négos et Chats 1-à-1 ----------
+function conversations1a1() {
+  const map = new Map();
+  const ensure = (x, y) => {
+    const a = Math.min(x, y), b = Math.max(x, y), id = `${a}-${b}`;
+    if (!map.has(id)) map.set(id, { id, a, b, msgs: [], offres: [], conclues: 0, ordre: -1, dernierTexte: "", derniereEtape: "" });
+    return map.get(id);
+  };
+  L.messages.forEach((m, idx) => {
+    if (m[2] === null) return;
+    const c = ensure(m[1], m[2]);
+    c.msgs.push(m);
+    c.ordre = Math.max(c.ordre, idx);
+    c.dernierTexte = m[3];
+    c.derniereEtape = m[0];
   });
-  const actif = filtreMsg.scope !== "tous" || filtreMsg.manager || filtreMsg.etape;
-  const nbPub = L.messages.filter((m) => m[2] === null).length;
-  const nbPriv = L.messages.length - nbPub;
-  const barreFiltres = L.messages.length ? `<div class="filtres" role="region" aria-label="Filtrer les messages">
-    <div class="filtres__groupe"><span class="filtres__label">Canal</span>
-      <button type="button" class="filtre" data-msg-scope="tous" aria-pressed="${filtreMsg.scope === "tous"}">Tous (${L.messages.length})</button>
-      <button type="button" class="filtre" data-msg-scope="public" aria-pressed="${filtreMsg.scope === "public"}">Vestiaire (${nbPub})</button>
-      <button type="button" class="filtre" data-msg-scope="prive" aria-pressed="${filtreMsg.scope === "prive"}">Privés (${nbPriv})</button>
-    </div>
-    <div class="filtres__groupe"><span class="filtres__label">Manager</span>
-      <button type="button" class="filtre" data-msg-mgr="0" aria-pressed="${!filtreMsg.manager}">Tous</button>
-      ${[...L.equipes].sort((a, b) => a.n - b.n).map((e) => `<button type="button" class="filtre" data-msg-mgr="${e.n}" aria-pressed="${filtreMsg.manager === e.n}"><span class="filtre__dot kit--${e.n} kit-bg"></span>${t(e.nom)}</button>`).join("")}
-    </div>
-    ${etapes.length > 1 ? `<div class="filtres__groupe"><label class="filtres__label" for="filtre-etape">Étape</label>
-      <select id="filtre-etape" class="filtres__select" data-msg-etape="1">
-        <option value="">Toutes les étapes</option>
-        ${etapes.map((et) => `<option value="${t(et)}"${filtreMsg.etape === et ? " selected" : ""}>${t(et)}</option>`).join("")}
-      </select>
-    </div>` : ""}
-    <div class="filtres__pied">
-      <span class="num">${pluriel(filtres.length, "message")} affiché${filtres.length > 1 ? "s" : ""} sur ${L.messages.length}</span>
-      ${actif ? `<button type="button" class="filtres__reset" data-msg-reset="1">Tout afficher</button>` : ""}
-    </div>
-  </div>` : "";
+  (L.offres || []).forEach((o, idx) => {
+    const c = ensure(o[1], o[2]);
+    c.offres.push(o);
+    if (o[9] === "conclue") c.conclues += 1;
+    c.ordre = Math.max(c.ordre, idx);
+    if (!c.dernierTexte) {
+      c.dernierTexte = `Offre officielle (${o[9]})`;
+      c.derniereEtape = o[0];
+    }
+  });
+  return [...map.values()].sort((x, y) => (y.conclues - x.conclues) || (y.msgs.length + y.offres.length) - (x.msgs.length + x.offres.length) || (y.ordre - x.ordre));
+}
 
-  const groupes = new Map();
-  filtres.forEach((m) => groupes.set(m[0], [...(groupes.get(m[0]) || []), m]));
-  const corps = [...groupes].reverse().map(([quand, ms]) => `<section class="carte">
-    <div class="carte__head"><h2>${t(quand)}</h2><span class="puce">${pluriel(ms.length, "message")}</span></div>
-    <ul class="chat-liste">${ms.map(bulleMessage).join("")}</ul>
-  </section>`).join("");
-  const vide = `<section class="carte"><p class="discret">${L.messages.length ? "Aucun message ne correspond à ces filtres." : "Aucun message pour l'instant."}</p></section>`;
-  return ["Le vestiaire", `
+function lotsOffre(js, argent, bonus) {
+  const items = [];
+  (js || []).forEach((j) => {
+    const p = infoJoueur(j)?.[2] || "";
+    items.push(`<span class="offre-lot">${p ? posteTag(p) : ""}${t(court(j))}</span>`);
+  });
+  if (argent) items.push(`<span class="offre-lot offre-lot--argent num">${argent} M</span>`);
+  (bonus || []).forEach((b) => items.push(`<span class="offre-lot offre-lot--bonus">${t(b)}</span>`));
+  return items.length ? items.join("") : `<span class="discret">rien</span>`;
+}
+
+function carteOffre(o, avecLienDm = false) {
+  const [et, de, a, dJ, dM, dB, rJ, rM, rB, statut] = o;
+  const estConclue = statut === "conclue";
+  const estDeclinee = statut === "déclinée";
+  const cls = estConclue ? " offre-card--conclue" : estDeclinee ? " offre-card--declinee" : "";
+  const badge = estConclue
+    ? `<span class="puce puce--mpg">✓ Conclue</span>`
+    : estDeclinee
+      ? `<span class="puce puce--rouge">✕ Déclinée</span>`
+      : `<span class="puce">${t(statut)}</span>`;
+  const dmId = `${Math.min(de, a)}-${Math.max(de, a)}`;
+  return `<div class="offre-card${cls}">
+    <div class="offre-card__head">
+      <span class="offre-card__titre">Offre officielle${et ? ` · ${t(et)}` : ""}</span>
+      ${badge}
+    </div>
+    <div class="offre-card__corps">
+      <div class="offre-camp">
+        <div class="offre-camp__qui">${ecusson(de, "xs")}<span>${t(equipe(de).nom)} propose</span></div>
+        <div class="offre-lots">${lotsOffre(dJ, dM, dB)}</div>
+      </div>
+      <span class="offre-fleche" aria-hidden="true">⇄</span>
+      <div class="offre-camp">
+        <div class="offre-camp__qui">${ecusson(a, "xs")}<span>${t(equipe(a).nom)} donne</span></div>
+        <div class="offre-lots">${lotsOffre(rJ, rM, rB)}</div>
+      </div>
+    </div>
+    ${avecLienDm ? `<div class="offre-card__pied"><span class="discret">${t(equipe(de).nom)} ↔ ${t(equipe(a).nom)}</span><a class="carte__lien" href="#/messages/dm/${dmId}">Voir le chat 1-à-1 →</a></div>` : ""}
+  </div>`;
+}
+
+function messages(canalArg, cibleArg) {
+  const canal = canalArg || "vestiaire";
+  if (canal === "prives" && cibleArg && /^\d+$/.test(cibleArg)) {
+    filtreMsg.dmMgr = Number(cibleArg);
+  }
+  const publics = L.messages.filter((m) => m[2] === null);
+  const offres = L.offres || [];
+  const convs = conversations1a1();
+  const convsFiltrees = filtreMsg.dmMgr ? convs.filter((c) => c.a === filtreMsg.dmMgr || c.b === filtreMsg.dmMgr) : convs;
+
+  // Salon actif dans le panneau de droite (desktop) ou plein écran (mobile)
+  let vueActif = canal;
+  let convActive = null;
+  if (canal === "dm") {
+    convActive = convs.find((c) => c.id === cibleArg) || convs[0] || null;
+    vueActif = convActive ? "dm" : "vestiaire";
+  } else if (canal === "prives") {
+    // Sur mobile on affiche la liste des 1-à-1 ; sur desktop on pré-ouvre le premier 1-à-1 à droite
+    convActive = convsFiltrees[0] || convs[0] || null;
+  }
+
+  const tabsMobile = `<nav class="msg-tabs" aria-label="Salons de discussion">
+    <a href="#/messages/vestiaire"${vueActif === "vestiaire" ? ' aria-current="page"' : ""}>Vestiaire <span class="msg-tabs__n">${publics.length}</span></a>
+    <a href="#/messages/prives"${vueActif === "prives" || vueActif === "dm" ? ' aria-current="page"' : ""}>Privés 1-à-1 <span class="msg-tabs__n">${convs.length}</span></a>
+    <a href="#/messages/negos"${vueActif === "negos" ? ' aria-current="page"' : ""}>Négos <span class="msg-tabs__n">${offres.length}</span></a>
+  </nav>`;
+
+  // Liste des salons (sidebar desktop + vue "Privés 1-à-1" sur mobile)
+  const dernierPub = publics.at(-1);
+  const nbConclues = offres.filter((o) => o[9] === "conclue").length;
+  const filtreDmMgr = `<div class="filtres__groupe" aria-label="Filtrer les chats privés par manager">
+    <button type="button" class="filtre" data-dm-mgr="0" aria-pressed="${!filtreMsg.dmMgr}">Tous</button>
+    ${[...L.equipes].sort((a, b) => a.n - b.n).map((e) => `<button type="button" class="filtre" data-dm-mgr="${e.n}" aria-pressed="${filtreMsg.dmMgr === e.n}"><span class="filtre__dot kit--${e.n} kit-bg"></span>${e.n}</button>`).join("")}
+  </div>`;
+
+  const rail = `<aside class="msg-rail${vueActif === "prives" ? "" : " msg-rail--cache"}" aria-label="Discussions">
+    <section class="carte">
+      <div class="carte__head"><h3>Salons de la ligue</h3></div>
+      <div class="salon-list">
+        <a class="salon-item" href="#/messages/vestiaire"${vueActif === "vestiaire" ? ' aria-current="page"' : ""}>
+          <span class="salon-item__ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4 3v-3H6a2 2 0 0 1-2-2z"/></svg></span>
+          <span class="salon-item__body">
+            <span class="salon-item__top"><span class="salon-item__titre">Vestiaire (les 6 IA)</span><span class="puce puce--mpg">${publics.length}</span></span>
+            <p class="salon-item__aper">${dernierPub ? `${t(equipe(dernierPub[1]).nom)} : ${t(dernierPub[3])}` : "Chat public de la ligue"}</p>
+          </span>
+        </a>
+        <a class="salon-item" href="#/messages/negos"${vueActif === "negos" ? ' aria-current="page"' : ""}>
+          <span class="salon-item__ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 8h13m0 0-3.5-3.5M17 8l-3.5 3.5M20 16H7m0 0 3.5-3.5M7 16l3.5 3.5"/></svg></span>
+          <span class="salon-item__body">
+            <span class="salon-item__top"><span class="salon-item__titre">Négociations &amp; offres</span><span class="puce puce--gold">${offres.length}</span></span>
+            <p class="salon-item__aper">${nbConclues} conclue${nbConclues > 1 ? "s" : ""} · ${offres.length - nbConclues} déclinée${offres.length - nbConclues > 1 ? "s" : ""}</p>
+          </span>
+        </a>
+      </div>
+    </section>
+    <section class="carte">
+      <div class="carte__head"><h3>Messages privés 1-à-1</h3><span class="puce">${convsFiltrees.length}</span></div>
+      ${filtreDmMgr}
+      <div class="salon-list affiches-sep">
+        ${convsFiltrees.length ? convsFiltrees.map((c) => {
+          const actif = (vueActif === "dm" || vueActif === "prives") && convActive && convActive.id === c.id;
+          return `<a class="salon-item" href="#/messages/dm/${c.id}"${actif ? ' aria-current="page"' : ""}>
+            <span class="salon-item__duo">${ecusson(c.a, "sm")}${ecusson(c.b, "sm")}</span>
+            <span class="salon-item__body">
+              <span class="salon-item__top"><span class="salon-item__titre">${t(equipe(c.a).nom)} ↔ ${t(equipe(c.b).nom)}</span></span>
+              <p class="salon-item__aper">${t(c.dernierTexte)}</p>
+              <span class="salon-item__meta">
+                ${c.msgs.length ? `<span class="puce">${c.msgs.length} msg</span>` : ""}
+                ${c.offres.length ? `<span class="puce${c.conclues ? " puce--mpg" : " puce--gold"}">${pluriel(c.offres.length, "offre")}${c.conclues ? ` (${c.conclues} ✓)` : ""}</span>` : ""}
+              </span>
+            </span>
+          </a>`;
+        }).join("") : `<p class="discret">Aucune conversation privée pour ce manager.</p>`}
+      </div>
+    </section>
+  </aside>`;
+
+  // Panneau principal (Vestiaire public / Négociations / Chat 1-à-1)
+  let panneau = "";
+  let titrePage = "Le vestiaire";
+
+  if (vueActif === "negos") {
+    titrePage = "Négociations & offres";
+    const filtresOffres = offres.filter((o) => {
+      if (filtreMsg.negoStatut === "conclue" && o[9] !== "conclue") return false;
+      if (filtreMsg.negoStatut === "declinee" && o[9] === "conclue") return false;
+      if (filtreMsg.negoMgr && o[1] !== filtreMsg.negoMgr && o[2] !== filtreMsg.negoMgr) return false;
+      return true;
+    }).reverse();
+    const actif = filtreMsg.negoStatut !== "toutes" || filtreMsg.negoMgr;
+    panneau = `<section class="carte">
+      <div class="chat-head">
+        <div><h2>Toutes les négociations officielles</h2><p class="discret">${nbConclues} conclue${nbConclues > 1 ? "s" : ""} · ${offres.length - nbConclues} déclinée${offres.length - nbConclues > 1 ? "s" : ""} · touchez une offre pour lire le chat 1-à-1</p></div>
+      </div>
+      <div class="filtres affiches-sep">
+        <div class="filtres__groupe"><span class="filtres__label">Statut</span>
+          <button type="button" class="filtre" data-n-stat="toutes" aria-pressed="${filtreMsg.negoStatut === "toutes"}">Toutes (${offres.length})</button>
+          <button type="button" class="filtre" data-n-stat="conclue" aria-pressed="${filtreMsg.negoStatut === "conclue"}">Conclues (${nbConclues})</button>
+          <button type="button" class="filtre" data-n-stat="declinee" aria-pressed="${filtreMsg.negoStatut === "declinee"}">Déclinées (${offres.length - nbConclues})</button>
+        </div>
+        <div class="filtres__groupe"><span class="filtres__label">Manager</span>
+          <button type="button" class="filtre" data-n-mgr="0" aria-pressed="${!filtreMsg.negoMgr}">Tous</button>
+          ${[...L.equipes].sort((a, b) => a.n - b.n).map((e) => `<button type="button" class="filtre" data-n-mgr="${e.n}" aria-pressed="${filtreMsg.negoMgr === e.n}"><span class="filtre__dot kit--${e.n} kit-bg"></span>${t(e.nom)}</button>`).join("")}
+        </div>
+        <div class="filtres__pied">
+          <span class="num">${pluriel(filtresOffres.length, "offre")} affichée${filtresOffres.length > 1 ? "s" : ""} sur ${offres.length}</span>
+          ${actif ? `<button type="button" class="filtres__reset" data-n-reset="1">Tout afficher</button>` : ""}
+        </div>
+      </div>
+      <div class="dm-fil">${filtresOffres.length ? filtresOffres.map((o) => carteOffre(o, true)).join("") : `<p class="discret">Aucune offre pour ces filtres.</p>`}</div>
+    </section>`;
+  } else if ((vueActif === "dm" || vueActif === "prives") && convActive) {
+    const { a, b } = convActive;
+    titrePage = `${equipe(a).nom} ↔ ${equipe(b).nom}`;
+    const ordreEtapes = [...new Set([...L.messages.map((m) => m[0]), ...offres.map((o) => o[0])].filter(Boolean))];
+    const etapesConv = ordreEtapes.filter((et) => convActive.msgs.some((m) => m[0] === et) || convActive.offres.some((o) => o[0] === et));
+    const flux = etapesConv.map((et) => {
+      const ms = convActive.msgs.filter((m) => m[0] === et);
+      const os = convActive.offres.filter((o) => o[0] === et);
+      const bulles = ms.map((m) => {
+        const droite = m[1] === b;
+        return `<div class="dm-row${droite ? " dm-row--droite" : ""}">
+          ${ecusson(m[1], "sm")}
+          <div class="dm-bulle">
+            <div class="dm-bulle__qui">${t(equipe(m[1]).nom)}</div>
+            <p class="dm-bulle__texte">${t(m[3])}</p>
+          </div>
+        </div>`;
+      }).join("");
+      return `<div class="chat-sep">${t(et)}</div>${bulles}${os.map((o) => carteOffre(o, false)).join("")}`;
+    }).join("");
+    panneau = `<section class="carte">
+      <div class="chat-head">
+        <div class="chat-head__id">
+          <a class="chat-head__retour" href="#/messages/prives">← Privés</a>
+          <span class="salon-item__duo">${ecusson(a, "sm")}${ecusson(b, "sm")}</span>
+          <div>
+            <h2>${t(equipe(a).nom)} ↔ ${t(equipe(b).nom)}</h2>
+            <p class="discret">${pluriel(convActive.msgs.length, "message")} privé${convActive.msgs.length > 1 ? "s" : ""}${convActive.offres.length ? ` · ${pluriel(convActive.offres.length, "offre")}` : ""}</p>
+          </div>
+        </div>
+        <span class="puce puce--gold">Chat privé 1-à-1</span>
+      </div>
+      <div class="dm-fil affiches-sep">${flux || `<p class="discret">Aucun échange enregistré.</p>`}</div>
+    </section>`;
+  } else {
+    // Salon public Vestiaire (les 6 managers)
+    const etapes = [...new Set(publics.map((m) => m[0]))].reverse();
+    if (filtreMsg.etape && !etapes.includes(filtreMsg.etape)) filtreMsg.etape = "";
+    const filtres = publics.filter((m) => {
+      if (filtreMsg.manager && m[1] !== filtreMsg.manager) return false;
+      if (filtreMsg.etape && m[0] !== filtreMsg.etape) return false;
+      return true;
+    });
+    const actif = filtreMsg.manager || filtreMsg.etape;
+    const groupes = new Map();
+    filtres.forEach((m) => groupes.set(m[0], [...(groupes.get(m[0]) || []), m]));
+    const flux = [...groupes].reverse().map(([quand, ms]) => `<div class="chat-sep">${t(quand)}</div><ul class="chat-liste">${ms.map(bulleMessage).join("")}</ul>`).join("");
+    panneau = `<section class="carte">
+      <div class="chat-head">
+        <div class="chat-head__id">
+          <span class="chat-pile">${[1, 2, 3, 4, 5, 6].map((n) => ecusson(n, "xs")).join("")}</span>
+          <div><h2>Vestiaire de la ligue</h2><p class="discret">Salon public où les 6 managers se parlent et se chambrent</p></div>
+        </div>
+        <span class="puce puce--mpg">${publics.length} messages</span>
+      </div>
+      <div class="filtres affiches-sep">
+        <div class="filtres__groupe"><span class="filtres__label">Manager</span>
+          <button type="button" class="filtre" data-msg-mgr="0" aria-pressed="${!filtreMsg.manager}">Tous</button>
+          ${[...L.equipes].sort((a, b) => a.n - b.n).map((e) => `<button type="button" class="filtre" data-msg-mgr="${e.n}" aria-pressed="${filtreMsg.manager === e.n}"><span class="filtre__dot kit--${e.n} kit-bg"></span>${t(e.nom)}</button>`).join("")}
+        </div>
+        ${etapes.length > 1 ? `<div class="filtres__groupe"><label class="filtres__label" for="filtre-etape">Étape</label>
+          <select id="filtre-etape" class="filtres__select" data-msg-etape="1">
+            <option value="">Toutes les étapes</option>
+            ${etapes.map((et) => `<option value="${t(et)}"${filtreMsg.etape === et ? " selected" : ""}>${t(et)}</option>`).join("")}
+          </select>
+        </div>` : ""}
+        <div class="filtres__pied">
+          <span class="num">${pluriel(filtres.length, "message")} affiché${filtres.length > 1 ? "s" : ""} sur ${publics.length}</span>
+          ${actif ? `<button type="button" class="filtres__reset" data-msg-reset="1">Tout afficher</button>` : ""}
+        </div>
+      </div>
+      <div class="dm-fil">${flux || `<p class="discret">Aucun message ne correspond à ces filtres.</p>`}</div>
+    </section>`;
+  }
+
+  return [titrePage, `
   <section class="hero"><div class="cadre">
-    <p class="kicker">Chambre &amp; négociations</p>
+    <p class="kicker">Vestiaire · Privés 1-à-1 · Négociations</p>
     <h1>Le <em>vestiaire</em></h1>
-    <p class="hero__sous">Tout ce que les managers se disent. Vous voyez même leurs messages privés : les autres managers, eux, ne les voient pas.</p>
+    <p class="hero__sous">Lisez le groupe public des 6 managers, ouvrez leurs conversations privées 1-à-1 et suivez toutes les offres d'échange conclues ou déclinées.</p>
   </div></section>
-  <div class="cadre page-corps">${barreFiltres}${corps || vide}</div>${pied()}`];
+  <div class="cadre page-corps">
+    ${tabsMobile}
+    <div class="messagerie">
+      ${rail}
+      <div class="msg-panneau${vueActif === "prives" ? " msg-panneau--cache" : ""}">${panneau}</div>
+    </div>
+  </div>${pied()}`];
 }
 
 // ---------- principe ----------
@@ -949,7 +1176,7 @@ function afficher(garder) {
   const [vue = "", ...args] = location.hash.replace(/^#\/?/, "").split("/");
   if (vue !== "mercato") arreterReplay();
   if (!garder && vue === "match") campActif = 0;
-  const [titre, html] = (Object.hasOwn(routes, vue) ? routes[vue] : accueil)(...args.map(Number));
+  const [titre, html] = (Object.hasOwn(routes, vue) ? routes[vue] : accueil)(...args);
   contenu.innerHTML = html;
   document.title = vue ? `${titre} · La ligue des six IA` : titre;
   document.querySelectorAll(".barre a").forEach((a) => a.toggleAttribute("aria-current", a.dataset.vue === (onglet[vue] ?? "accueil")));
@@ -1040,14 +1267,17 @@ addEventListener("click", (e) => {
     return;
   }
 
-  // Filtres Vestiaire & Tableau Mercato
-  const btn = e.target.closest("[data-msg-scope],[data-msg-mgr],[data-msg-reset],[data-m-tour],[data-m-poste],[data-m-mgr],[data-m-reset]");
+  // Filtres Vestiaire, Négos, Privés 1-à-1 & Tableau Mercato
+  const btn = e.target.closest("[data-msg-mgr],[data-msg-reset],[data-dm-mgr],[data-n-stat],[data-n-mgr],[data-n-reset],[data-m-tour],[data-m-poste],[data-m-mgr],[data-m-reset]");
   if (!btn || !L) return;
   const cle = [...btn.attributes].find((a) => a.name.startsWith("data-"));
   const selecteur = cle ? `[${cle.name}="${CSS.escape(cle.value)}"]` : null;
-  if (btn.dataset.msgScope) filtreMsg.scope = btn.dataset.msgScope;
-  else if (btn.dataset.msgMgr !== undefined) filtreMsg.manager = Number(btn.dataset.msgMgr);
-  else if (btn.dataset.msgReset) { filtreMsg.scope = "tous"; filtreMsg.manager = 0; filtreMsg.etape = ""; }
+  if (btn.dataset.msgMgr !== undefined) filtreMsg.manager = Number(btn.dataset.msgMgr);
+  else if (btn.dataset.msgReset) { filtreMsg.manager = 0; filtreMsg.etape = ""; }
+  else if (btn.dataset.dmMgr !== undefined) filtreMsg.dmMgr = Number(btn.dataset.dmMgr);
+  else if (btn.dataset.nStat) filtreMsg.negoStatut = btn.dataset.nStat;
+  else if (btn.dataset.nMgr !== undefined) filtreMsg.negoMgr = Number(btn.dataset.nMgr);
+  else if (btn.dataset.nReset) { filtreMsg.negoStatut = "toutes"; filtreMsg.negoMgr = 0; }
   else if (btn.dataset.mTour !== undefined) filtreMercato.tour = Number(btn.dataset.mTour);
   else if (btn.dataset.mPoste !== undefined) filtreMercato.poste = btn.dataset.mPoste;
   else if (btn.dataset.mMgr !== undefined) filtreMercato.manager = Number(btn.dataset.mMgr);
