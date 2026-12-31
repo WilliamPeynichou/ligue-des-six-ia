@@ -102,7 +102,7 @@ summary small{display:block;font-weight:400;color:var(--stone-600)}summary::afte
 .score b{font-size:clamp(3rem,14vw,5.5rem);line-height:.9;white-space:nowrap}.score b i:only-child{font-size:1.125rem;font-family:var(--font-body)}
 .terrain{position:relative;background:var(--hazel-green-900);color:var(--dark-text);padding:1.5rem .5rem;margin-block:1.25rem;display:grid;gap:1.6rem}
 .terrain ul{display:flex;justify-content:space-evenly}.terrain li{flex:1 1 0;min-width:0;text-align:center;padding-inline:.15rem;font-size:var(--text-xs);line-height:1.25}
-.terrain b{display:block;font-size:1.6rem;color:var(--warm-white);margin-bottom:.2rem}.terrain span{display:block;hyphens:auto;overflow-wrap:anywhere}.terrain small{display:block;color:var(--hazel-green-200)}
+.terrain b{display:block;font-size:1.6rem;color:var(--warm-white);margin-bottom:.2rem}.terrain span{display:block;hyphens:auto;overflow-wrap:anywhere}.terrain .compose{display:grid;justify-content:center;hyphens:manual;overflow-wrap:normal}.terrain small{display:block;color:var(--hazel-green-200)}
 .terrain strong{display:inline-block;margin-top:.25rem;padding:.05rem .35rem;font-weight:500;background:var(--hazel-green-200);color:var(--stone-900)}
 .etapes{counter-reset:e}.etapes li{counter-increment:e;padding-block:1.5rem;border-top:1px solid var(--stone-200)}.etapes li::before{content:counter(e);display:block;font-size:2.2rem;color:var(--brand-dark);margin-bottom:.4rem}.etapes p{margin-top:.35rem}
 .pied{background:var(--dark-bg);color:var(--dark-muted);font-size:var(--text-sm);padding-block:2.5rem}.pied p+p{margin-top:.75rem}.pied b{color:var(--dark-text)}

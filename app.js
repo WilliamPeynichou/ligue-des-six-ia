@@ -22,7 +22,11 @@ const passe = (d) => new Date(d) < new Date();
 
 const equipe = (n) => L.equipes.find((e) => e.n === n);
 const joueur = (j) => (j === null ? "Rotaldo" : L.joueurs[j][0]);
-const court = (j) => (j === null ? "Rotaldo" : L.joueurs[j][0].split(" ").slice(1).join(" ") || L.joueurs[j][0]);
+// Les noms que tout le monde utilise, quand ce n'est pas le nom de famille.
+const USUEL = { "Alisson Becker": "Alisson", "Gabriel Magalhães": "Gabriel", "Jan Paul van Hecke": "van Hecke", "João Pedro": "João Pedro" };
+const court = (j) => (j === null ? "Rotaldo" : USUEL[L.joueurs[j][0]] || L.joueurs[j][0].split(" ").slice(1).join(" ") || L.joueurs[j][0]);
+// Un nom composé se coupe à son espace ou à son trait d'union, jamais au milieu d'un mot.
+const nomTerrain = (j) => `<span${/[- ]/.test(court(j)) ? ' class="compose"' : ""}>${t(court(j))}</span>`;
 const pastille = (n, grande) => `<span class="pastille pastille--${n}${grande ? " pastille--grande" : ""}" aria-hidden="true">${n}</span>`;
 const citation = (texte, sinon = "le programme a choisi à sa place") => (texte ? `<blockquote>${t(texte)}</blockquote>` : `<p class="discret">Réponse non valable : ${sinon}.</p>`);
 const section = (titre, corps, options = {}) => `<section class="${options.fond || ""}"><div class="cadre duo">
@@ -147,7 +151,7 @@ function terrain(c) {
   const buts = Object.fromEntries(c.buteurs || []);
   return `<div class="terrain grain">${lignes.map((l) => `<ul>${l.map(([j, , note]) => {
     const marque = [buts[j] ? pluriel(buts[j], "but") : "", (c.mpg || []).includes(j) ? "but MPG" : ""].filter(Boolean).join(", ");
-    return `<li>${note === undefined ? "" : `<b>${nombre(note)}</b>`}<span>${t(court(j))}</span>${j !== null && j === c.capitaine ? "<small>capitaine</small>" : ""}${marque ? `<strong>${marque}</strong>` : ""}</li>`;
+    return `<li>${note === undefined ? "" : `<b>${nombre(note)}</b>`}${nomTerrain(j)}${j !== null && j === c.capitaine ? "<small>capitaine</small>" : ""}${marque ? `<strong>${marque}</strong>` : ""}</li>`;
   }).join("")}</ul>`).join("")}</div>`;
 }
 
