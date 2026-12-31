@@ -1,8 +1,28 @@
 "use strict";
 
 const POSTES = { G: "Gardiens", D: "Défenseurs", M: "Milieux", A: "Attaquants" };
+const POSTE_ORDRE = ["G", "D", "M", "A"];
+const MIN_POSTES = { G: 2, D: 6, M: 6, A: 4 };
 const contenu = document.getElementById("contenu");
+const statutPill = document.getElementById("statut-pill");
 let L = null;
+
+// État interactif côté client
+const filtreMsg = { scope: "tous", manager: 0, etape: "" };
+const filtreMercato = { tour: 0, poste: "", manager: 0 };
+let jourSelectionne = null; // null = journée active, 0 = toutes
+let campActif = 0; // 0 = domicile, 1 = extérieur (mobile sur page match)
+
+// État du Replay Mercato animé
+const replay = {
+  mode: "forts", // "forts" | "complet"
+  vitesse: 1,    // 1 | 2 | 3
+  pos: 0,        // index dans la liste filtrée (forts ou complet)
+  lecture: false,
+  timer: null,
+  tous: [],      // tous les événements chronologiques
+  forts: [],     // indices dans `tous` pour le mode Temps forts
+};
 
 // ---------- petits outils ----------
 const t = (x) => String(x ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -17,97 +37,775 @@ const periode = (a, b) => {
   return leJour(a) === leJour(b) ? `le ${leJour(a)}` : `du ${jour(a)}${mois(a) === mois(b) ? "" : ` ${mois(a)}`} au ${jour(b)} ${mois(b)}`;
 };
 const nombre = (x) => String(x).replace(".", ",");
+const signe = (n) => (n > 0 ? `+${n}` : `${n}`);
 const pluriel = (n, mot) => `${n} ${mot}${n > 1 ? "s" : ""}`;
 const passe = (d) => new Date(d) < new Date();
 
 const equipe = (n) => L.equipes.find((e) => e.n === n);
-const joueur = (j) => (j === null ? "Rotaldo" : L.joueurs[j][0]);
+const infoJoueur = (j) => (j === null || j === undefined ? null : L.joueurs[j] || null);
+const joueur = (j) => (j === null ? "Rotaldo" : infoJoueur(j)?.[0] || `Joueur ${j}`);
 // Les noms que tout le monde utilise, quand ce n'est pas le nom de famille.
 const USUEL = { "Alisson Becker": "Alisson", "Gabriel Magalhães": "Gabriel", "Jan Paul van Hecke": "van Hecke", "João Pedro": "João Pedro" };
-const court = (j) => (j === null ? "Rotaldo" : USUEL[L.joueurs[j][0]] || L.joueurs[j][0].split(" ").slice(1).join(" ") || L.joueurs[j][0]);
+const court = (j) => {
+  if (j === null) return "Rotaldo";
+  const nom = joueur(j);
+  return USUEL[nom] || nom.split(" ").slice(1).join(" ") || nom;
+};
 // Un nom composé se coupe à son espace ou à son trait d'union, jamais au milieu d'un mot.
-const nomTerrain = (j) => `<span${/[- ]/.test(court(j)) ? ' class="compose"' : ""}>${t(court(j))}</span>`;
-const pastille = (n, grande) => `<span class="pastille pastille--${n}${grande ? " pastille--grande" : ""}" aria-hidden="true">${n}</span>`;
-const citation = (texte, sinon = "le programme a choisi à sa place") => (texte ? `<blockquote>${t(texte)}</blockquote>` : `<p class="discret">Réponse non valable : ${sinon}.</p>`);
-const section = (titre, corps, options = {}) => `<section class="${options.fond || ""}"><div class="cadre duo">
-  <div class="duo__titre"><h2 class="reveal">${titre}</h2>${options.texte ? `<p class="discret reveal">${options.texte}</p>` : ""}</div>
-  <div class="duo__corps">${corps}</div></div></section>`;
+const nomTerrain = (j) => {
+  if (j === null) return `<span class="terrain__nom terrain__rotaldo">Rotaldo</span>`;
+  const c = court(j);
+  return `<span class="terrain__nom${/[- ]/.test(c) ? " compose" : ""}">${t(c)}</span>`;
+};
+
+const posteTag = (p) => `<span class="poste-tag poste-tag--${p}" title="${t(POSTES[p] || p)}">${t(p)}</span>`;
+const citation = (texte, sinon = "le programme a choisi à sa place") => (texte ? `<blockquote class="conf-presse">${t(texte)}</blockquote>` : `<p class="discret">Réponse non valable : ${sinon}.</p>`);
+
+// Écusson / maillot stylisé de chaque manager
+function ecusson(n, taille = "") {
+  return `<span class="ecusson kit--${n} kit-bg${taille ? ` ecusson--${taille}` : ""}" aria-hidden="true">
+    <svg viewBox="0 0 40 40"><path class="kit-fill" d="M4 6h32v17c0 8-7 13-16 15C11 36 4 31 4 23z"/><path class="kit-acc" opacity=".28" d="M20 6h16v17c0 8-7 13-16 15z"/></svg>
+    <span class="ecusson__num">${n}</span>
+  </span>`;
+}
+
+// Maillot SVG sur le terrain MPG
+function maillotTerrain(n, poste, isRot) {
+  if (isRot) {
+    return `<svg class="maillot-svg" viewBox="0 0 48 44" aria-hidden="true">
+      <path d="M14 5 5 11l4 9 6-3v22h18V17l6 3 4-9-9-6c-2 3.5-5 5-10 5s-8-1.5-10-5z" fill="#334155" stroke="#fca5a5" stroke-width="2" stroke-dasharray="4 3"/>
+    </svg>`;
+  }
+  if (poste === "G") {
+    return `<svg class="maillot-svg" viewBox="0 0 48 44" aria-hidden="true">
+      <path d="M14 5 5 11l4 9 6-3v22h18V17l6 3 4-9-9-6c-2 3.5-5 5-10 5s-8-1.5-10-5z" fill="#facc15" stroke="#111c2d" stroke-width="1.6"/>
+      <path d="M14 5c2 3.5 5 5 10 5s8-1.5 10-5" fill="none" stroke="#111c2d" stroke-width="2"/>
+    </svg>`;
+  }
+  return `<svg class="maillot-svg kit--${n}" viewBox="0 0 48 44" aria-hidden="true">
+    <path class="kit-fill" d="M14 5 5 11l4 9 6-3v22h18V17l6 3 4-9-9-6c-2 3.5-5 5-10 5s-8-1.5-10-5z" stroke="#ffffff" stroke-opacity=".85" stroke-width="1.5"/>
+    <path class="kit-acc" opacity=".32" d="M21 10h6v29h-6z"/>
+  </svg>`;
+}
+
+function noteClass(note, isRot) {
+  if (isRot) return "note-pill--rot";
+  if (note >= 7.5) return "note-pill--top";
+  if (note >= 6) return "note-pill--bon";
+  if (note >= 5) return "note-pill--moy";
+  return "note-pill--bas";
+}
+
+function majStatutEntete() {
+  if (!statutPill || !L) return;
+  if (!L.mercato.fini) {
+    statutPill.textContent = L.mercato.tours ? `Mercato · Tour ${L.mercato.tours}` : "Mercato à venir";
+    return;
+  }
+  const suite = L.journees.find((j) => j.statut !== "finie");
+  if (!suite) { statutPill.textContent = "Saison terminée"; return; }
+  statutPill.textContent = suite.statut === "compos"
+    ? (passe(suite.debut) ? `J${suite.jour} en cours` : `J${suite.jour} · Compos prêtes`)
+    : `Prochaine : J${suite.jour}`;
+}
 
 // ---------- morceaux communs ----------
-function affiche(j, m) {
+function affiche(j, m, avecJour = false) {
   const a = equipe(m.dom), b = equipe(m.ext), s = m.score;
-  const camp = (e, cote) => `<span class="affiche__camp affiche__camp--${cote}">${pastille(e.n)}<span>${t(e.nom)}</span></span>`;
-  const milieu = s ? `<b>${s[0]}<i>–</i>${s[1]}</b>` : `<small>contre</small>`;
-  return `<li><a class="affiche" href="#/match/${j.jour}/${m.dom}">${camp(a, "dom")}<span class="affiche__score">${milieu}</span>${camp(b, "ext")}</a></li>`;
+  const bonusDom = m.compos?.[m.dom]?.bonus?.[0];
+  const bonusExt = m.compos?.[m.ext]?.bonus?.[0];
+  const camp = (e, cote, bonus) => `<span class="affiche__camp affiche__camp--${cote}">
+    ${ecusson(e.n, "sm")}
+    <span class="affiche__nom">${t(e.nom)}${bonus ? `<span class="affiche__bonus">${t(bonus)}</span>` : ""}</span>
+  </span>`;
+  const milieu = s
+    ? `<span class="affiche__score num">${s[0]}<span>–</span>${s[1]}</span>`
+    : `<span class="affiche__vs">${m.compos ? "Compos" : "VS"}</span>`;
+  return `<li>
+    ${avecJour ? `<p class="affiche__jour">Journée ${j.jour} · ${periode(j.debut, j.fin)}</p>` : ""}
+    <a class="affiche" href="#/match/${j.jour}/${m.dom}">${camp(a, "dom", bonusDom)}<span class="affiche__milieu">${milieu}</span>${camp(b, "ext", bonusExt)}</a>
+  </li>`;
 }
 const affiches = (j) => `<ul class="affiches">${j.matchs.map((m) => affiche(j, m)).join("")}</ul>`;
 
-const message = ([, de, a, texte]) => `<li class="message">${pastille(de)}<div>
-  <p class="message__qui"><b>${t(equipe(de).nom)}</b> ${a ? `<span class="prive">En privé, pour ${t(equipe(a).nom)}</span>` : "<span>à tous</span>"}</p>
-  <p class="message__texte">${t(texte)}</p></div></li>`;
+function bulleMessage([, de, a, texte]) {
+  const prive = a !== null;
+  return `<li class="bulle${prive ? " bulle--prive" : ""}">
+    ${ecusson(de, "sm")}
+    <div class="bulle__corps">
+      <div class="bulle__head">
+        <b>${t(equipe(de).nom)}</b>
+        ${prive ? `<span class="puce puce--gold">Privé → ${t(equipe(a).nom)}</span>` : `<span class="puce">Vestiaire</span>`}
+      </div>
+      <p class="bulle__texte">${t(texte)}</p>
+    </div>
+  </li>`;
+}
+
+function barreRepartition(e, lien = false) {
+  const dep = e.depenses || [0, 0, 0, 0];
+  const total = dep.reduce((s, v) => s + v, 0);
+  if (!total) return "";
+  const qui = lien
+    ? `<a class="repart__qui" href="#/equipe/${e.n}">${ecusson(e.n, "sm")}<span>${t(e.nom)}</span></a>`
+    : `<span class="repart__qui">${ecusson(e.n, "sm")}<span>${t(e.nom)}</span></span>`;
+  let x = 0;
+  const segs = POSTE_ORDRE.map((p, i) => {
+    const v = dep[i];
+    if (!v) return "";
+    const r = `<rect class="repart__seg--${p}" x="${x}" y="0" width="${v}" height="10"><title>${t(POSTES[p])} : ${v} M</title></rect>`;
+    x += v;
+    return r;
+  }).join("");
+  const detail = POSTE_ORDRE.map((p, i) => `<span>${p} ${dep[i]} M</span>`).join("");
+  return `<div class="repart__ligne">
+    <div class="repart__head">${qui}<span class="discret num">${total} M dépensés · ${e.budget} M restants</span></div>
+    <svg class="repart__barre" viewBox="0 0 ${total} 10" preserveAspectRatio="none" role="img" aria-label="Dépenses ${t(e.nom)} : ${POSTE_ORDRE.map((p, i) => `${POSTES[p]} ${dep[i]} M`).join(", ")}">${segs}</svg>
+    <div class="repart__detail num">${detail}</div>
+  </div>`;
+}
+
+const legendePostes = () => `<div class="legende-postes" aria-hidden="true">${POSTE_ORDRE.map((p) => `<span><i class="repart__seg--${p}"></i>${t(POSTES[p])}</span>`).join("")}</div>`;
 
 function classement() {
   const joue = L.journees.some((j) => j.statut === "finie");
-  const lignes = [...L.equipes].sort((a, b) => (joue ? a.rang - b.rang : a.n - b.n)).map((e) => `<li><a class="rang" href="#/equipe/${e.n}">
-    ${joue ? `<span class="rang__n">${e.rang}</span>` : pastille(e.n)}
-    <span class="rang__nom">${t(e.nom)}<small>${joue ? `Manager ${e.n}` : t(e.idee)}</small></span>
-    ${joue ? `<span class="rang__pts"><b>${e.points}</b> ${e.points > 1 ? "points" : "point"}</span>` : ""}</a></li>`);
-  return `<ol class="rangs">${lignes.join("")}</ol>`;
+  const tries = [...L.equipes].sort((a, b) => (joue ? a.rang - b.rang : a.n - b.n));
+  if (!joue) {
+    const lignes = tries.map((e) => {
+      const nb = e.effectif.length;
+      const resp = e.respect == null ? "—" : `${e.respect} %`;
+      return `<tr>
+        <td><span class="rang-num">${e.n}</span></td>
+        <td><a class="classement__equipe" href="#/equipe/${e.n}">${ecusson(e.n, "sm")}<span class="classement__nom">${t(e.nom)}<small>${t(e.idee)}</small><small class="classement__mob num">${nb ? `${nb} joueurs · ` : ""}${e.budget} M restants${e.respect != null ? ` · strat. ${e.respect} %` : ""}</small></span></a></td>
+        <td class="col-detail num">${nb}</td>
+        <td class="num"><b>${e.budget} M</b></td>
+        <td class="col-detail num">${resp}</td>
+      </tr>`;
+    }).join("");
+    return `<table class="classement">
+      <thead><tr><th scope="col">#</th><th scope="col">Manager</th><th scope="col" class="col-detail">Effectif</th><th scope="col">Budget</th><th scope="col" class="col-detail" title="Respect de la stratégie">Strat.</th></tr></thead>
+      <tbody>${lignes}</tbody>
+    </table>`;
+  }
+  const lignes = tries.map((e) => {
+    const j = e.v + e.nul + e.d, diff = e.bp - e.bc;
+    const diffClass = diff > 0 ? "classement__diff--pos" : diff < 0 ? "classement__diff--neg" : "";
+    const forme = (e.forme || []).map((r) => `<span class="forme__${r}" title="${{ V: "Victoire", N: "Nul", D: "Défaite" }[r]}">${r}</span>`).join("");
+    const resp = e.respect == null ? "—" : `${e.respect} %`;
+    return `<tr>
+      <td><span class="rang-num${e.rang === 1 ? " rang-num--1" : ""}">${e.rang}</span></td>
+      <td><a class="classement__equipe" href="#/equipe/${e.n}">${ecusson(e.n, "sm")}<span class="classement__nom">${t(e.nom)}<small class="classement__mob num">${e.v}V · ${e.nul}N · ${e.d}D · ${e.bp}-${e.bc}</small></span></a></td>
+      <td class="num">${j}</td>
+      <td class="col-detail num">${e.v}</td>
+      <td class="col-detail num">${e.nul}</td>
+      <td class="col-detail num">${e.d}</td>
+      <td class="col-detail num">${e.bp}:${e.bc}</td>
+      <td class="num ${diffClass}">${signe(diff)}</td>
+      <td class="col-detail"><span class="forme">${forme}</span></td>
+      <td class="col-detail num">${resp}</td>
+      <td class="classement__pts num">${e.points}</td>
+    </tr>`;
+  }).join("");
+  return `<table class="classement">
+    <thead><tr>
+      <th scope="col">#</th><th scope="col">Manager</th><th scope="col" title="Matchs joués">J</th>
+      <th scope="col" class="col-detail" title="Victoires">V</th><th scope="col" class="col-detail" title="Nuls">N</th><th scope="col" class="col-detail" title="Défaites">D</th>
+      <th scope="col" class="col-detail" title="Buts pour et contre">Buts</th><th scope="col" title="Différence de buts">Diff</th>
+      <th scope="col" class="col-detail">Forme</th><th scope="col" class="col-detail" title="Respect de la stratégie">Strat.</th><th scope="col">Pts</th>
+    </tr></thead>
+    <tbody>${lignes}</tbody>
+  </table>`;
 }
 
-// ---------- accueil ----------
-function moment() {
+// ---------- accueil (Ligue) ----------
+function blocJourneeAccueil() {
   const finies = L.journees.filter((j) => j.statut === "finie"), derniere = finies.at(-1), suite = L.journees.find((j) => j.statut !== "finie");
-  const blocs = [];
   if (!L.mercato.fini) {
-    return `<p class="etiquette">En ce moment</p><h2>Le mercato</h2>
-      <p>Les six managers achètent leurs joueurs aux enchères${L.mercato.tours ? `, ${pluriel(L.mercato.tours, "tour")} déjà joué${L.mercato.tours > 1 ? "s" : ""}` : ""}.</p>`;
+    return `<section class="carte">
+      <div class="carte__head"><h2>Mercato en cours</h2><a class="carte__lien" href="#/mercato">Voir le mercato →</a></div>
+      <p class="discret">Les six managers achètent leurs joueurs aux enchères à l'aveugle${L.mercato.tours ? ` (${pluriel(L.mercato.tours, "tour")} joué${L.mercato.tours > 1 ? "s" : ""})` : ""}.</p>
+    </section>`;
   }
-  if (derniere) blocs.push(`<p class="etiquette">Derniers résultats</p><h2>Journée ${derniere.jour}</h2>${affiches(derniere)}`);
+  const cartes = [];
   if (suite) {
     const enCours = passe(suite.debut);
-    const texte = enCours ? `Résultats attendus le ${leJour(suite.resultats)}.`
-      : suite.statut === "compos" ? "Les six équipes sont choisies. Touchez un match pour les voir."
-      : passe(suite.ouverture) ? "Les managers préparent leur équipe."
-      : `Les managers donneront leur équipe à partir du ${leJour(suite.ouverture)}, ${heure(suite.ouverture)}.`;
-    blocs.push(`<p class="etiquette">${enCours ? "En ce moment" : "Prochain rendez-vous"}</p>
-      <h2>${enCours ? `Journée ${suite.jour}, les matchs se jouent` : `${leJour(suite.debut)}, <em>${heure(suite.debut)}</em>`}</h2>
-      <p>${enCours ? "" : `Début de la journée ${suite.jour}. `}${texte}</p>${affiches(suite)}`);
-  } else {
-    blocs.unshift(`<p class="etiquette">La saison est finie</p><h2>${t(L.equipes.find((e) => e.rang === 1).nom)} <em>remporte la ligue</em></h2>`);
+    const badge = enCours ? `<span class="puce puce--gold">En cours</span>` : suite.statut === "compos" ? `<span class="puce puce--mpg">Compos prêtes</span>` : `<span class="puce">À venir</span>`;
+    const sous = enCours ? `Résultats attendus le ${leJour(suite.resultats)}.`
+      : suite.statut === "compos" ? `Coup d'envoi ${leJour(suite.debut)} à ${heure(suite.debut)}. Touchez un match pour voir les terrains.`
+      : `Compos disponibles à partir du ${leJour(suite.ouverture)}, ${heure(suite.ouverture)}.`;
+    cartes.push(`<section class="carte">
+      <div class="carte__head"><h2>Journée ${suite.jour} ${badge}</h2><a class="carte__lien" href="#/matchs">Calendrier →</a></div>
+      <p class="discret">${sous}</p>
+      <div class="affiches-sep">${affiches(suite)}</div>
+    </section>`);
   }
-  return blocs.map((b) => `<div class="moment reveal">${b}</div>`).join("");
+  if (derniere) {
+    cartes.push(`<section class="carte">
+      <div class="carte__head"><h2>Résultats · Journée ${derniere.jour}</h2><a class="carte__lien" href="#/matchs">Toutes les journées →</a></div>
+      ${affiches(derniere)}
+    </section>`);
+  }
+  return cartes.join("");
 }
 
 function accueil() {
-  const joue = L.journees.some((j) => j.statut === "finie"), premiers = L.journees[0].resultats;
-  return ["La ligue des six IA", `
-  <section class="ouverture grain"><div class="cadre">
-    <p class="etiquette">Saison 2026-2027</p>
-    <h1>La ligue des <em>six IA</em></h1>
-    <p class="chapeau">Six managers joués par une intelligence artificielle s'affrontent sur les vrais matchs de Premier League. Même budget, mais chacun sa stratégie.</p>
-    <a class="bouton" href="#/principe">Comment ça marche</a>
+  const joue = L.journees.some((j) => j.statut === "finie");
+  const suite = L.journees.find((j) => j.statut !== "finie");
+  const leader = joue ? L.equipes.find((e) => e.rang === 1) : null;
+  const heroTitre = !joue
+    ? `La ligue <em>MPG</em> des six IA`
+    : suite
+      ? `<em>${t(leader.nom)}</em> mène la ligue`
+      : `<em>${t(leader.nom)}</em> remporte la ligue`;
+  const heroSous = !L.mercato.fini
+    ? "Six managers IA, 500 M de budget chacun, six stratégies opposées. Le mercato aux enchères est en cours."
+    : !joue
+      ? `Mercato bouclé ! Six équipes IA s'affrontent sur la Premier League. Premiers points le ${leJour(L.journees[0].resultats)}.`
+      : `${pluriel(L.journees.filter((j) => j.statut === "finie").length, "journée")} disputée${L.journees.filter((j) => j.statut === "finie").length > 1 ? "s" : ""} sur 10. Même modèle d'IA, six stratégies différentes.`;
+  const ctaMatch = suite && suite.matchs.length ? `#/match/${suite.jour}/${suite.matchs[0].dom}` : "#/matchs";
+  return ["La ligue des six IA · MPG", `
+  <section class="hero"><div class="cadre">
+    <p class="kicker">Premier League · Saison 2026-2027</p>
+    <h1>${heroTitre}</h1>
+    <p class="hero__sous">${heroSous}</p>
+    <div class="hero__actions">
+      ${L.mercato.tours ? `<a class="btn btn--mpg" href="#/mercato">▶ Replay du mercato</a>` : ""}
+      <a class="btn btn--ghost" href="${ctaMatch}">${suite?.statut === "compos" ? `Voir les terrains J${suite.jour}` : "Voir les matchs"}</a>
+      <a class="btn btn--ghost" href="#/principe">Règles &amp; bonus</a>
+    </div>
   </div></section>
-  <section class="sombre grain"><div class="cadre">${moment()}</div></section>
-  ${section(joue ? "Le classement" : "Les six équipes", classement(), { fond: "creme", texte: joue ? "Touchez une équipe pour voir ses joueurs et ses choix." : `Tout le monde part à zéro. Premiers points le ${leJour(premiers)}.` })}
-  ${L.faits.length ? section("À retenir", `<ul class="faits">${L.faits.map((f) => `<li class="reveal"><b>${t(f.chiffre)}</b><div><h3>${t(f.titre)}</h3><p>${t(f.texte)}</p></div></li>`).join("")}</ul>`) : ""}
-  ${L.messages.length ? section("Dans le vestiaire", `<ul class="messages">${L.messages.slice(-3).map(message).join("")}</ul><a class="bouton" href="#/messages">Tous les messages</a>`, { fond: "creme", texte: "Les managers se parlent, se provoquent et négocient." }) : ""}
+  <div class="cadre page-corps">
+    <div class="accueil-grid">
+      <div class="col-stack">
+        <section class="carte">
+          <div class="carte__head"><h2>${joue ? "Classement MPG" : "Les six managers"}</h2><a class="carte__lien" href="#/equipes">Effectifs →</a></div>
+          ${classement()}
+        </section>
+        ${L.faits.length ? `<section class="carte">
+          <div class="carte__head"><h2>Faits marquants</h2>${L.mercato.tours ? `<a class="carte__lien" href="#/mercato">Mercato complet →</a>` : ""}</div>
+          <ul class="faits-grid">${L.faits.map((f) => `<li class="fait"><span class="fait__val num">${t(f.chiffre)}</span><h3>${t(f.titre)}</h3><p>${t(f.texte)}</p></li>`).join("")}</ul>
+        </section>` : ""}
+      </div>
+      <div class="col-stack">
+        ${blocJourneeAccueil()}
+        ${L.messages.length ? `<section class="carte">
+          <div class="carte__head"><h2>Dans le vestiaire</h2><a class="carte__lien" href="#/messages">Tout lire (${L.messages.length}) →</a></div>
+          <ul class="chat-liste">${L.messages.slice(-3).map(bulleMessage).join("")}</ul>
+        </section>` : ""}
+      </div>
+    </div>
+  </div>
   ${pied()}`];
 }
 
 const pied = () => `<footer class="pied"><div class="cadre">
   ${L.essai ? "<p><b>Essai avec des managers factices.</b></p>" : ""}
-  ${L.maj ? `<p>Mis à jour le ${leJour(L.maj)} à ${heure(L.maj)}. La page se met à jour toute seule.</p>` : ""}
-  <p>Notes des joueurs : MPG Stats. Blessures et horaires : Fantasy Premier League. Page personnelle, sans lien avec Mon Petit Gazon ni la Premier League.</p>
+  ${L.maj ? `<p>Mis à jour le ${leJour(L.maj)} à ${heure(L.maj)}. La page se rafraîchit automatiquement.</p>` : ""}
+  <p>Notes : MPG Stats · Blessures et horaires : Fantasy Premier League · <a href="#/principe">Comment ça marche</a> · Projet personnel sans lien officiel avec Mon Petit Gazon ni la Premier League.</p>
 </div></footer>`;
 
+// ---------- matchs & terrain MPG ----------
+function matchs() {
+  const active = L.journees.find((j) => j.statut !== "finie") || L.journees.at(-1);
+  if (jourSelectionne === null) jourSelectionne = active.jour;
+  const visibles = jourSelectionne === 0
+    ? [...L.journees.filter((j) => j.statut !== "finie").slice(0, 1), ...L.journees.filter((j) => j.statut === "finie").reverse(), ...L.journees.filter((j) => j.statut !== "finie").slice(1)]
+    : L.journees.filter((j) => j.jour === jourSelectionne);
+  const barre = `<div class="jours-barre" role="region" aria-label="Choisir une journée">
+    <button type="button" class="jour-pill" data-jour="0" aria-pressed="${jourSelectionne === 0}">Toutes</button>
+    ${L.journees.map((j) => `<button type="button" class="jour-pill" data-jour="${j.jour}" aria-pressed="${jourSelectionne === j.jour}">
+      <span class="jour-pill__dot jour-pill__dot--${j.statut}"></span>J${j.jour}
+    </button>`).join("")}
+  </div>`;
+  const statutBadge = { finie: `<span class="puce puce--mpg">Terminée</span>`, compos: `<span class="puce puce--gold">Compos prêtes</span>`, avenir: `<span class="puce">À venir</span>` };
+  const cartes = visibles.map((j) => `<section class="carte">
+    <div class="carte__head"><h2>Journée ${j.jour} ${statutBadge[j.statut]}</h2><span class="discret">${periode(j.debut, j.fin)}</span></div>
+    ${affiches(j)}
+  </section>`).join("");
+  return ["Les matchs", `
+  <section class="hero"><div class="cadre">
+    <p class="kicker">Calendrier aller-retour</p>
+    <h1>Les <em>matchs</em></h1>
+    <p class="hero__sous">10 journées, du ${leJour(L.journees[0].debut)} au ${leJour(L.journees.at(-1).fin)}. Touchez une affiche pour ouvrir le terrain MPG.</p>
+  </div></section>
+  <div class="cadre page-corps">${barre}${cartes}</div>${pied()}`];
+}
+
+const SVG_TERRAIN = `<svg class="terrain__lignes" viewBox="0 0 320 420" preserveAspectRatio="none" aria-hidden="true">
+  <rect x="12" y="10" width="296" height="400"/>
+  <path d="M12 22 A12 12 0 0 0 24 10M296 10 A12 12 0 0 0 308 22M12 398 A12 12 0 0 1 24 410M296 410 A12 12 0 0 1 308 398"/>
+  <path d="M116 10 A44 44 0 0 0 204 10"/>
+  <circle cx="160" cy="10" r="2.8" fill="rgba(255,255,255,.55)"/>
+  <rect x="64" y="316" width="192" height="94"/>
+  <rect x="114" y="370" width="92" height="40"/>
+  <rect x="136" y="410" width="48" height="7"/>
+  <path d="M124 316 A40 34 0 0 1 196 316"/>
+  <circle cx="160" cy="350" r="2.4" fill="rgba(255,255,255,.55)"/>
+</svg>`;
+
+function terrain(c, managerN) {
+  const lignes = ["A", "M", "D", "G"].map((p) => [p, c.onze.filter((x) => x[1] === p)]);
+  const buts = Object.fromEntries(c.buteurs || []);
+  const entrants = new Set((c.remplacements || []).map((r) => r[1]).filter((x) => x !== null));
+  const legende = [`C : capitaine (+0,5)`];
+  if (c.cible != null) legende.push("McDo+ : +1");
+  if (entrants.size) legende.push("↑ : entré en jeu");
+  if ((c.mpg || []).length) legende.push("MPG : but sur note");
+  if (c.notes) legende.push("moy. : moyenne de la ligne");
+  return `<div class="terrain">${SVG_TERRAIN}<div class="terrain__grille">${lignes.map(([p, l]) => {
+    const moy = c.notes && c.notes[p] != null ? `<span class="terrain__moy" title="Moyenne ${t(POSTES[p])}">moy. ${nombre(c.notes[p].toFixed(2).replace(/\.?0+$/, ""))}</span>` : "";
+    return `<div class="terrain__ligne">${moy}<ul>${l.map(([j, poste, note]) => {
+      const isCap = j !== null && j === c.capitaine;
+      const isMcdo = j !== null && j === c.cible;
+      const isSub = j !== null && entrants.has(j);
+      const isRot = j === null;
+      const tags = [];
+      if (isMcdo) tags.push(`<span class="t-tag t-tag--mcdo">McDo+</span>`);
+      if (buts[j]) tags.push(`<span class="t-tag t-tag--but">⚽ ${buts[j] > 1 ? `×${buts[j]}` : "1"}</span>`);
+      if ((c.mpg || []).includes(j)) tags.push(`<span class="t-tag t-tag--mpg">MPG</span>`);
+      const centre = note === undefined
+        ? `<span class="maillot-poste${poste === "G" ? " maillot-poste--G" : ""}">${isRot ? "×" : t(poste)}</span>`
+        : `<span class="note-pill ${noteClass(note, isRot)}">${nombre(note)}</span>`;
+      return `<li>
+        <span class="maillot-wrap">
+          ${maillotTerrain(managerN, poste, isRot)}
+          ${centre}
+          ${isCap ? `<span class="maillot-cap" title="Capitaine (+0,5)">C</span>` : ""}
+          ${isSub ? `<span class="maillot-sub" title="Entré en jeu">↑</span>` : ""}
+        </span>
+        ${nomTerrain(j)}
+        ${tags.length ? `<span class="terrain__tags">${tags.join("")}</span>` : ""}
+      </li>`;
+    }).join("")}</ul></div>`;
+  }).join("")}</div></div><p class="terrain__legende">${legende.join(" · ")}</p>`;
+}
+
+function buts(c) {
+  const liste = (js) => js.map(([j, n]) => `${court(j)}${n > 1 ? ` (×${n})` : ""}`).join(", ");
+  const l = [];
+  if (c.buteurs.length) {
+    const total = c.buteurs.reduce((s, [, n]) => s + n, 0);
+    l.push(`<li><b>${pluriel(total, "vrai")} but${total > 1 ? "s" : ""}</b><span>${t(liste(c.buteurs))}</span></li>`);
+  }
+  if (c.mpg.length) l.push(`<li><b>${pluriel(c.mpg.length, "but")} MPG</b><span>${t(c.mpg.map(court).join(", "))}</span></li>`);
+  if (c.offerts) l.push(`<li><b>${pluriel(c.offerts, "but")} offert${c.offerts > 1 ? "s" : ""}</b><span>CSC / Rotaldos adverses</span></li>`);
+  c.annules.forEach((x) => l.push(`<li><b>1 but annulé</b><span>par ${t(x)}</span></li>`));
+  return l.length ? `<ul class="buts-resume">${l.join("")}</ul>` : `<p class="discret">Aucun but marqué.</p>`;
+}
+
+function campMatch(e, c, m, idx) {
+  const entrants = new Set((c.remplacements || []).map((r) => r[1]).filter((x) => x !== null));
+  const chg = c.changements || [];
+  const remp = c.remplacements || [];
+  const bonusBloc = c.bonus
+    ? `<span class="puce puce--bonus">${t(c.bonus[0])}${c.cible != null ? ` → ${t(court(c.cible))}` : ""}</span>`
+    : `<span class="puce">Sans bonus</span>`;
+  return `<article class="match-camp${idx !== campActif ? " match-camp--cache" : ""}">
+    <div class="carte">
+      <div class="match-camp__head">
+        <div class="match-camp__qui">
+          ${ecusson(e.n, "sm")}
+          <div><h2>${t(e.nom)}</h2><p class="discret">Dispositif <b>${t(c.dispositif)}</b> · <a href="#/equipe/${e.n}">Effectif</a></p></div>
+        </div>
+        ${bonusBloc}
+      </div>
+      ${m.score ? `<div class="buts-bloc">${buts(c)}</div>` : ""}
+      ${terrain(c, e.n)}
+      <p class="discret">Score prévu par le manager : <b>${t(c.prevu === "?" ? "aucun" : c.prevu)}</b>${c.bonus ? ` · ${t(c.bonus[1])}` : ""}</p>
+    </div>
+
+    ${remp.length ? `<div class="carte">
+      <div class="carte__head"><h3>Remplacements effectués</h3></div>
+      <ul class="chg-list">${remp.map(([sort, entre, motif]) => `<li class="chg-item">
+        <span class="chg-item__noms"><b>${t(court(entre))}</b> <span class="chg-fleche">↑ remplace ↓</span> ${t(court(sort))}</span>
+        <span class="puce${motif === "programmé" ? " puce--mpg" : motif === "rotaldo" ? " puce--rouge" : ""}">${t(motif)}</span>
+      </li>`).join("")}</ul>
+    </div>` : ""}
+
+    ${chg.length ? `<div class="carte">
+      <div class="carte__head"><h3>Changements tactiques programmés</h3><span class="puce">${chg.length}</span></div>
+      <ul class="chg-list">${chg.map(([entre, sort, seuil]) => {
+        const pe = infoJoueur(entre)?.[2] || "";
+        return `<li class="chg-item">
+          <span class="chg-item__noms">${pe ? posteTag(pe) : ""}<b>${t(court(entre))}</b> <span class="chg-fleche">⇄</span> ${t(court(sort))}</span>
+          <span class="puce puce--gold num">si &lt; ${nombre(seuil)}</span>
+        </li>`;
+      }).join("")}</ul>
+    </div>` : ""}
+
+    <div class="carte">
+      <div class="carte__head"><h3>Banc de touche</h3><span class="discret">${c.banc.length} joueurs</span></div>
+      <ul class="banc">${c.banc.map((j) => {
+        const p = infoJoueur(j)?.[2] || "";
+        const estEntre = entrants.has(j);
+        return `<li class="banc__item${estEntre ? " banc__item--entre" : ""}">${p ? posteTag(p) : ""}<span>${t(court(j))}</span>${estEntre ? `<small>↑</small>` : ""}</li>`;
+      }).join("")}</ul>
+    </div>
+
+    <div class="carte">
+      <div class="carte__head"><h3>Conf' de presse du manager</h3></div>
+      ${citation(c.raison)}
+    </div>
+  </article>`;
+}
+
+function pageMatch(jour, dom) {
+  const j = L.journees.find((x) => x.jour === jour), m = j && j.matchs.find((x) => x.dom === dom);
+  if (!m) return matchs();
+  const camps = [m.dom, m.ext].map(equipe), titre = `${camps[0].nom} – ${camps[1].nom}`;
+  const info = m.score ? "Notes finales bonus compris" : m.compos ? `Compos publiées · Résultat attendu le ${leJour(j.resultats)}` : passe(j.ouverture) ? "Les managers préparent leur compo" : `Compos à partir du ${leJour(j.ouverture)}, ${heure(j.ouverture)}`;
+  const meta = m.compos
+    ? `<div class="scoreboard__meta">${camps.map((e, i) => {
+      const c = m.compos[e.n];
+      return `<div class="scoreboard__info${i ? " scoreboard__info--ext" : ""}">
+        <span class="puce puce--sombre">${t(c.dispositif)}</span>
+        ${c.bonus ? `<span class="puce puce--bonus-sombre">${t(c.bonus[0])}${c.cible != null ? ` · ${t(court(c.cible))}` : ""}</span>` : `<span>Sans bonus</span>`}
+      </div>`;
+    }).join("")}</div>`
+    : "";
+  const switchMobile = m.compos
+    ? `<div class="camp-switch" role="tablist" aria-label="Choisir une équipe">
+      ${camps.map((e, i) => `<button type="button" data-camp="${i}" aria-pressed="${campActif === i}">${ecusson(e.n, "sm")}<span>${t(e.nom)}</span></button>`).join("")}
+    </div>`
+    : "";
+  const corps = m.compos
+    ? `${switchMobile}<div class="match-duel">${camps.map((e, i) => campMatch(e, m.compos[e.n], m, i)).join("")}</div>`
+    : `<div class="fiches">${camps.map((e) => `<a class="fiche" href="#/equipe/${e.n}"><div class="fiche__top"><div class="fiche__id">${ecusson(e.n)}<div><h2>${t(e.nom)}</h2><span class="discret">Manager ${e.n}</span></div></div></div><p class="fiche__desc">${t(e.idee)}</p></a>`).join("")}</div>`;
+  return [titre, `
+  <section class="match-hero"><div class="cadre">
+    <a class="retour" href="#/matchs">← Journée ${j.jour} · ${periode(j.debut, j.fin)}</a>
+    <div class="scoreboard">
+      <div class="scoreboard__camp">${ecusson(camps[0].n, "lg")}<span class="scoreboard__nom">${t(camps[0].nom)}</span></div>
+      <div class="scoreboard__score">${m.score ? `<span class="scoreboard__chiffres num">${m.score[0]}<span>–</span>${m.score[1]}</span>` : `<span class="scoreboard__vs">VS</span>`}</div>
+      <div class="scoreboard__camp scoreboard__camp--ext">${ecusson(camps[1].n, "lg")}<span class="scoreboard__nom">${t(camps[1].nom)}</span></div>
+    </div>
+    <p class="discret">${info}</p>
+    ${meta}
+  </div></section>
+  <div class="cadre page-corps">${corps}</div>${pied()}`];
+}
+
+// ---------- THÉÂTRE DU MERCATO ANIMÉ ----------
+function preparerTimelineMercato() {
+  const tours = L.mercato.encheres || [];
+  const mouvs = L.mercato.mouvements || [];
+  const tous = [];
+  tours.forEach((tr) => {
+    // Au sein d'un tour : d'abord les batailles (nb offres, égalité) et gros transferts
+    const ord = [...tr.achats].sort((a, b) => (b[4] - a[4]) || (b[3].length - a[3].length) || (b[2] - a[2]));
+    ord.forEach((a, idx) => {
+      const mises = Array.isArray(a[3]) ? a[3] : [[a[2], a[1]]];
+      const fort = a[4] || mises.length >= 4 || idx < 2 || a[2] >= 50;
+      tous.push({ type: "achat", tour: tr.tour, j: a[0], gagnant: a[1], prix: a[2], mises, egalite: !!a[4], fort });
+    });
+    mouvs.filter((mv) => mv[0] === tr.tour).forEach((mv) => {
+      tous.push({ type: "echange", tour: tr.tour, de: mv[1], a: mv[2], donneJ: mv[3], donneM: mv[4], demandeJ: mv[5], demandeM: mv[6], resume: mv[7], fort: true });
+    });
+  });
+  replay.tous = tous;
+  replay.forts = tous.map((ev, i) => (ev.fort ? i : -1)).filter((i) => i >= 0);
+  if (!replay.forts.length && tous.length) replay.forts = [0, tous.length - 1];
+  const liste = listeReplay();
+  if (replay.pos >= liste.length) replay.pos = 0;
+}
+
+function listeReplay() {
+  return replay.mode === "forts" ? replay.forts : replay.tous.map((_, i) => i);
+}
+
+function etatBudgetsA(indexInclus) {
+  const init = L.mercato.budget || 500;
+  const etat = Object.fromEntries(L.equipes.map((e) => [e.n, { budget: init, G: 0, D: 0, M: 0, A: 0, total: 0, dernier: null }]));
+  for (let i = 0; i <= indexInclus && i < replay.tous.length; i++) {
+    const ev = replay.tous[i];
+    if (ev.type === "achat") {
+      const p = infoJoueur(ev.j)?.[2];
+      const st = etat[ev.gagnant];
+      st.budget -= ev.prix;
+      if (p) st[p] += 1;
+      st.total += 1;
+      st.dernier = ev.j;
+    } else if (ev.type === "echange") {
+      const sDe = etat[ev.de], sA = etat[ev.a];
+      sDe.budget = sDe.budget - ev.donneM + ev.demandeM;
+      sA.budget = sA.budget + ev.donneM - ev.demandeM;
+      ev.donneJ.forEach((j) => { const p = infoJoueur(j)?.[2]; if (p) { sDe[p]--; sA[p]++; } sDe.total--; sA.total++; });
+      ev.demandeJ.forEach((j) => { const p = infoJoueur(j)?.[2]; if (p) { sA[p]--; sDe[p]++; } sA.total--; sDe.total++; });
+    }
+  }
+  return etat;
+}
+
+function arreterReplay() {
+  if (replay.timer) { clearInterval(replay.timer); replay.timer = null; }
+  replay.lecture = false;
+}
+
+function demarrerReplay() {
+  arreterReplay();
+  const liste = listeReplay();
+  if (!liste.length) return;
+  if (replay.pos >= liste.length - 1) replay.pos = 0;
+  replay.lecture = true;
+  const delai = { 1: 2600, 2: 1450, 3: 850 }[replay.vitesse] || 2200;
+  replay.timer = setInterval(() => {
+    const l = listeReplay();
+    if (replay.pos < l.length - 1) {
+      replay.pos += 1;
+      majReplayZone();
+    } else {
+      arreterReplay();
+      majReplayZone();
+    }
+  }, delai);
+  majReplayZone();
+}
+
+function contenuReplay() {
+  const liste = listeReplay();
+  if (!liste.length) return "";
+  const idx = liste[Math.min(replay.pos, liste.length - 1)];
+  const ev = replay.tous[idx];
+  const etat = etatBudgetsA(idx);
+  const init = L.mercato.budget || 500;
+  const tours = L.mercato.encheres || [];
+  const pct = Math.max(2, Math.round(((replay.pos + 1) / liste.length) * 100));
+
+  let scene = "";
+  if (ev.type === "achat") {
+    const info = infoJoueur(ev.j) || ["", "", "M", "", null, null];
+    const maxMise = Math.max(...ev.mises.map((x) => x[0]), 1);
+    const delta = info[4] != null ? ev.prix - info[4] : null;
+    const drama = ev.egalite
+      ? `<span class="puce puce--gold">Égalité tranchée à la priorité</span>`
+      : ev.mises.length >= 4
+        ? `<span class="puce puce--rouge">Bataille · ${ev.mises.length} enveloppes</span>`
+        : ev.mises.length > 1
+          ? `<span class="puce puce--mpg">${ev.mises.length} offres</span>`
+          : ev.prix >= 100
+            ? `<span class="puce puce--gold">Gros coup solitaire</span>`
+            : `<span class="puce puce--sombre">Seul sur le dossier</span>`;
+    const rows = ev.mises.map(([m, a], i) => {
+      const win = a === ev.gagnant;
+      const tie = ev.egalite && m === ev.prix;
+      const eq = equipe(a);
+      const w = Math.max(8, Math.round((m / maxMise) * 100));
+      const tampon = win
+        ? `<span class="env-tampon${ev.egalite ? " env-tampon--prio" : ""}">${ev.egalite ? "Priorité !" : "Adjugé !"}</span>`
+        : tie ? `<span class="discret">égalité</span>` : `<span class="discret num">-${ev.prix - m} M</span>`;
+      return `<li class="env-row env-row--${Math.min(i + 1, 6)}${win ? " env-row--win" : tie ? " env-row--tie" : ""}">
+        <span class="env-qui">${ecusson(a, "sm")}<span>${t(eq.nom)}</span></span>
+        <span class="env-bar-wrap"><svg class="env-bar-svg" viewBox="0 0 100 12" preserveAspectRatio="none" aria-hidden="true"><rect class="env-bar-fill${win ? " env-bar-fill--win" : tie ? " env-bar-fill--tie" : ""}" x="0" y="0" width="${w}" height="12"/></svg></span>
+        <span class="env-montant num">${m} M ${tampon}</span>
+      </li>`;
+    }).join("");
+    scene = `<div class="scene scene--anim">
+      <div class="scene__head">
+        <div class="scene__joueur">
+          ${posteTag(info[2])}
+          <div>
+            <div class="scene__nom">${t(joueur(ev.j))}</div>
+            <div class="scene__club">${t(info[1])} · Tour ${ev.tour} · ${drama}</div>
+          </div>
+        </div>
+        <div class="scene__prix-box">
+          <div class="scene__prix num">${ev.prix} M</div>
+          ${info[4] != null ? `<div class="scene__cote num">Cote ${info[4]} M${delta ? ` (${signe(delta)} M)` : ""}</div>` : ""}
+        </div>
+      </div>
+      <ul class="enveloppes">${rows}</ul>
+    </div>`;
+  } else {
+    scene = `<div class="scene scene--anim">
+      <div class="scene-echange">
+        <span class="puce puce--gold">Échange officiel · Fin du tour ${ev.tour}</span>
+        <div class="scene-echange__versus">
+          ${ecusson(ev.de, "lg")}
+          <span class="scene-echange__fleche" aria-hidden="true">⇄</span>
+          ${ecusson(ev.a, "lg")}
+        </div>
+        <p class="scene-echange__texte">${t(ev.resume)}</p>
+      </div>
+    </div>`;
+  }
+
+  // Cartes live des 6 managers
+  const perdants = ev.type === "achat" ? new Set(ev.mises.map((x) => x[1]).filter((a) => a !== ev.gagnant)) : new Set();
+  const cartesMgr = [...L.equipes].sort((a, b) => a.n - b.n).map((e) => {
+    const st = etat[e.n];
+    const pctB = Math.max(0, Math.round((st.budget / init) * 100));
+    const isWin = ev.type === "achat" && ev.gagnant === e.n;
+    const isOut = perdants.has(e.n);
+    const isTrade = ev.type === "echange" && (ev.de === e.n || ev.a === e.n);
+    const cls = isWin ? " mgr-card--win" : isTrade ? " mgr-card--trade" : isOut ? " mgr-card--outbid" : "";
+    let delta = "";
+    if (isWin) delta = `<span class="mgr-card__delta mgr-card__delta--neg">-${ev.prix}</span>`;
+    else if (isTrade) {
+      const dM = e.n === ev.de ? ev.demandeM - ev.donneM : ev.donneM - ev.demandeM;
+      if (dM) delta = `<span class="mgr-card__delta mgr-card__delta--pos">${signe(dM)}</span>`;
+    }
+    const pBadges = POSTE_ORDRE.map((p) => `<span class="mgr-card__p${st[p] >= MIN_POSTES[p] ? " mgr-card__p--ok" : ""}">${p} ${st[p]}/${MIN_POSTES[p]}</span>`).join("");
+    return `<div class="mgr-card${cls}">
+      <div class="mgr-card__top">
+        <span class="mgr-card__qui">${ecusson(e.n, "sm")}<span>${t(e.nom)}</span></span>
+        <span class="mgr-card__budget num">${st.budget} M${delta}</span>
+      </div>
+      <svg class="mgr-card__gauge" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect class="mgr-card__gauge-fill" x="0" y="0" width="${pctB}" height="5"/></svg>
+      <div class="mgr-card__postes num">${pBadges}</div>
+    </div>`;
+  }).join("");
+
+  return `<div class="replay__top">
+      <div class="replay__titre">
+        <span class="replay__live">Enveloppes MPG</span>
+        <h2>Replay du mercato</h2>
+      </div>
+      <div class="replay__modes">
+        <button type="button" class="r-chip" data-r-mode="forts" aria-pressed="${replay.mode === "forts"}">Temps forts (${replay.forts.length})</button>
+        <button type="button" class="r-chip" data-r-mode="complet" aria-pressed="${replay.mode === "complet"}">Tout (${replay.tous.length})</button>
+        <button type="button" class="r-chip" data-r-vit="1" aria-pressed="${replay.vitesse === 1}">1×</button>
+        <button type="button" class="r-chip" data-r-vit="2" aria-pressed="${replay.vitesse === 2}">2×</button>
+        <button type="button" class="r-chip" data-r-vit="3" aria-pressed="${replay.vitesse === 3}">3×</button>
+      </div>
+    </div>
+    <div class="replay__tours">
+      ${tours.map((tr) => `<button type="button" class="r-chip" data-r-tour="${tr.tour}" aria-pressed="${ev.tour === tr.tour}">Tour ${tr.tour}</button>`).join("")}
+      <button type="button" class="r-chip" data-r-fin="1" aria-pressed="${replay.pos === liste.length - 1}">Bilan final</button>
+    </div>
+    <svg class="replay__prog" viewBox="0 0 100 7" preserveAspectRatio="none" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><rect class="replay__prog-fill" x="0" y="0" width="${pct}" height="7"/></svg>
+    ${scene}
+    <div class="replay__ctrl">
+      <div class="replay__btns">
+        <button type="button" class="btn btn--mpg btn--petit" data-r-play="1">${replay.lecture ? "⏸ Pause" : replay.pos >= liste.length - 1 ? "↻ Revoir" : "▶ Lancer"}</button>
+        <button type="button" class="btn btn--ghost btn--petit" data-r-step="-1" ${replay.pos <= 0 ? "disabled" : ""}>← Préc.</button>
+        <button type="button" class="btn btn--ghost btn--petit" data-r-step="1" ${replay.pos >= liste.length - 1 ? "disabled" : ""}>Suiv. →</button>
+      </div>
+      <span class="replay__compteur num">Tour ${ev.tour} · Moment ${replay.pos + 1} / ${liste.length}</span>
+    </div>
+    <div class="mgr-grid">${cartesMgr}</div>`;
+}
+
+function majReplayZone() {
+  const zone = document.getElementById("replay-zone");
+  if (zone) zone.innerHTML = contenuReplay();
+}
+
+function mercato() {
+  preparerTimelineMercato();
+  const tours = L.mercato.encheres || [];
+  const tousAchats = tours.flatMap((tr) => tr.achats.map((a) => ({
+    tour: tr.tour, j: a[0], agent: a[1], prix: a[2],
+    mises: Array.isArray(a[3]) ? a[3] : [[a[2], a[1]]],
+    offres: Array.isArray(a[3]) ? a[3].length : a[3],
+    egalite: !!a[4],
+  })));
+  const totalDep = tousAchats.reduce((s, a) => s + a.prix, 0);
+  const totalEgalites = tours.reduce((s, tr) => s + tr.egalites, 0);
+  const chiffres = [
+    ["Joueurs vendus", tousAchats.length],
+    ["Budget engagé", `${totalDep} M`],
+    ["Tours", L.mercato.tours],
+    ["Échanges", L.echanges.length],
+  ];
+  if (!tousAchats.length) {
+    return ["Le mercato", `<section class="hero"><div class="cadre"><h1>Le <em>mercato</em></h1><p class="hero__sous">Les enchères à l'aveugle n'ont pas encore livré leur premier tour.</p></div></section>${pied()}`];
+  }
+  const filtres = tousAchats.filter((a) => {
+    if (filtreMercato.tour && a.tour !== filtreMercato.tour) return false;
+    if (filtreMercato.poste && infoJoueur(a.j)?.[2] !== filtreMercato.poste) return false;
+    if (filtreMercato.manager && a.agent !== filtreMercato.manager) return false;
+    return true;
+  }).sort((a, b) => b.prix - a.prix || a.tour - b.tour);
+
+  const actif = filtreMercato.tour || filtreMercato.poste || filtreMercato.manager;
+  const barreFiltres = `<div class="filtres" role="region" aria-label="Filtrer les enchères">
+    <div class="filtres__groupe"><span class="filtres__label">Tour</span>
+      <button type="button" class="filtre" data-m-tour="0" aria-pressed="${!filtreMercato.tour}">Tous</button>
+      ${tours.map((tr) => `<button type="button" class="filtre" data-m-tour="${tr.tour}" aria-pressed="${filtreMercato.tour === tr.tour}">Tour ${tr.tour}</button>`).join("")}
+    </div>
+    <div class="filtres__groupe"><span class="filtres__label">Poste</span>
+      <button type="button" class="filtre" data-m-poste="" aria-pressed="${!filtreMercato.poste}">Tous</button>
+      ${POSTE_ORDRE.map((p) => `<button type="button" class="filtre" data-m-poste="${p}" aria-pressed="${filtreMercato.poste === p}">${t(POSTES[p])}</button>`).join("")}
+    </div>
+    <div class="filtres__groupe"><span class="filtres__label">Manager</span>
+      <button type="button" class="filtre" data-m-mgr="0" aria-pressed="${!filtreMercato.manager}">Tous</button>
+      ${[...L.equipes].sort((a, b) => a.n - b.n).map((e) => `<button type="button" class="filtre" data-m-mgr="${e.n}" aria-pressed="${filtreMercato.manager === e.n}"><span class="filtre__dot kit--${e.n} kit-bg"></span>${t(e.nom)}</button>`).join("")}
+    </div>
+    <div class="filtres__pied">
+      <span class="num">${pluriel(filtres.length, "achat")} affiché${filtres.length > 1 ? "s" : ""} sur ${tousAchats.length}</span>
+      ${actif ? `<button type="button" class="filtres__reset" data-m-reset="1">Tout afficher</button>` : ""}
+    </div>
+  </div>`;
+
+  const listeAchats = filtres.length
+    ? `<ul class="achats">${filtres.map((a) => {
+      const info = infoJoueur(a.j) || ["", "", "M", "", null, null];
+      const eq = equipe(a.agent);
+      const delta = info[4] != null ? a.prix - info[4] : null;
+      return `<li class="achat">
+        ${posteTag(info[2])}
+        <div class="achat__info">
+          <b>${t(joueur(a.j))}</b> <span class="discret">· ${t(info[1])}</span>
+          <div class="achat__meta">
+            <a href="#/equipe/${eq.n}">${t(eq.nom)}</a>
+            <span>Tour ${a.tour}</span>
+            ${a.offres > 1 ? `<span class="puce puce--mpg">${pluriel(a.offres, "offre")}</span>` : ""}
+            ${a.egalite ? `<span class="puce puce--gold">Égalité</span>` : ""}
+          </div>
+        </div>
+        <div class="achat__prix num">
+          <b>${a.prix} M</b>
+          ${info[4] != null ? `<small>cote ${info[4]} M${delta ? ` (${signe(delta)})` : ""}</small>` : ""}
+        </div>
+      </li>`;
+    }).join("")}</ul>`
+    : `<p class="discret">Aucun achat ne correspond à ces filtres.</p>`;
+
+  const repartitions = `${legendePostes()}<div class="repart-list">${[...L.equipes].sort((a, b) => a.n - b.n).map((e) => barreRepartition(e, true)).join("")}</div>`;
+
+  return ["Le mercato", `
+  <section class="hero"><div class="cadre">
+    <p class="kicker">Enchères à l'aveugle · 500 M par manager</p>
+    <h1>Le <em>mercato</em></h1>
+    <p class="hero__sous">Revivez l'ouverture des enveloppes tour par tour : batailles à 6 managers, égalités tranchées à la priorité et échanges officiels.${totalEgalites ? ` ${pluriel(totalEgalites, "égalité")} en tout.` : ""}</p>
+    <dl class="kpis">${chiffres.map(([k, v]) => `<div class="kpi"><dt>${k}</dt><dd class="num">${v}</dd></div>`).join("")}</dl>
+  </div></section>
+  <div class="cadre page-corps">
+    <section class="replay" id="replay-zone" aria-label="Replay animé du mercato">${contenuReplay()}</section>
+    <section class="carte">
+      <div class="carte__head"><h2>Dépenses par poste</h2><span class="discret">Répartition des 500 M</span></div>
+      ${repartitions}
+    </section>
+    ${L.echanges.length ? `<section class="carte">
+      <div class="carte__head"><h2>Échanges conclus</h2><span class="puce puce--gold">${L.echanges.length}</span></div>
+      <ul>${L.echanges.map(([quand, de, a, resume]) => `<li class="echange">
+        <div class="echange__camps">${ecusson(de, "sm")}<span aria-hidden="true">⇄</span>${ecusson(a, "sm")}</div>
+        <div><small class="discret">${t(quand)}</small><p>${t(resume)}.</p></div>
+      </li>`).join("")}</ul>
+    </section>` : ""}
+    <section class="carte">
+      <div class="carte__head"><h2>Toutes les enchères</h2><span class="discret">Du plus cher au moins cher</span></div>
+      ${barreFiltres}${listeAchats}
+    </section>
+  </div>${pied()}`];
+}
+
 // ---------- équipes ----------
-const equipes = () => ["Les équipes", `<section class="page"><div class="cadre"><h1>Les équipes</h1><p class="chapeau">La même IA joue les six managers. Seule leur stratégie change.</p></div></section>
-  <section class="suite"><div class="cadre"><ul class="fiches">${[...L.equipes].sort((a, b) => a.n - b.n).map((e) => {
+const equipes = () => ["Les équipes", `
+  <section class="hero"><div class="cadre">
+    <p class="kicker">Six stratégies · Même IA</p>
+    <h1>Les <em>équipes</em></h1>
+    <p class="hero__sous">Chaque manager part avec 500 M, les mêmes 8 bonus et une philosophie de jeu imposée.</p>
+  </div></section>
+  <div class="cadre page-corps"><ul class="fiches">${[...L.equipes].sort((a, b) => a.n - b.n).map((e) => {
     const stars = [...e.effectif].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([j]) => court(j));
-    return `<li class="reveal"><a class="fiche" href="#/equipe/${e.n}">${pastille(e.n)}<h2>${t(e.nom)}</h2><p>${t(e.idee)}</p>
-      ${stars.length ? `<p class="discret">Avec ${t(stars.join(", "))}</p>` : ""}</a></li>`;
-  }).join("")}</ul></div></section>${pied()}`];
+    const resp = e.respect != null ? `<span class="puce${e.respect === 100 ? " puce--mpg" : " puce--gold"}">Stratégie ${e.respect} %</span>` : "";
+    return `<li><a class="fiche" href="#/equipe/${e.n}">
+      <div class="fiche__top"><div class="fiche__id">${ecusson(e.n)}<div><h2>${t(e.nom)}</h2><span class="discret">Manager ${e.n} · ${e.effectif.length} joueurs · ${e.budget} M restants</span></div></div>${resp}</div>
+      <p class="fiche__desc">${t(e.idee)}</p>
+      ${stars.length ? `<p class="discret">Têtes d'affiche : <b>${t(stars.join(", "))}</b></p>` : ""}
+    </a></li>`;
+  }).join("")}</ul></div>${pied()}`];
 
 function pageEquipe(n) {
   const e = equipe(n);
@@ -115,118 +813,148 @@ function pageEquipe(n) {
   const joues = e.v + e.nul + e.d;
   const mesMatchs = L.journees.flatMap((j) => j.matchs.filter((m) => m.dom === n || m.ext === n).map((m) => [j, m]));
   const vus = [...mesMatchs.filter(([j]) => j.statut !== "finie").slice(0, 1), ...mesMatchs.filter(([j]) => j.statut === "finie").reverse()];
-  const chiffres = joues ? [["Rang", `${e.rang}<sup>${e.rang === 1 ? "er" : "e"}</sup>`], ["Points", e.points], ["Victoires, nuls, défaites", `${e.v} · ${e.nul} · ${e.d}`], ["Buts pour, contre", `${e.bp} · ${e.bc}`]]
-    : [["Joueurs", e.effectif.length], ["Budget restant", `${e.budget} M`]];
-  const effectif = Object.entries(POSTES).map(([p, titre]) => {
-    const js = e.effectif.filter(([j]) => L.joueurs[j][2] === p);
-    return js.length ? `<h3>${titre}</h3><ul class="joueurs">${js.map(([j, prix]) => `<li><span>${t(joueur(j))}<small>${t(L.joueurs[j][1])}</small>${L.joueurs[j][3] ? `<small class="alerte">${t(L.joueurs[j][3])}</small>` : ""}</span><b>${prix} M</b></li>`).join("")}</ul>` : "";
+  const chiffres = joues
+    ? [["Rang", `${e.rang}${e.rang === 1 ? "er" : "e"}`], ["Points", `${e.points}<small>${e.v}V · ${e.nul}N · ${e.d}D</small>`], ["Buts", `${e.bp} : ${e.bc}<small>diff. ${signe(e.bp - e.bc)}</small>`], ["Stratégie", e.respect != null ? `${e.respect} %<small>${t(e.respect_texte || "")}</small>` : `${e.budget} M<small>budget restant</small>`]]
+    : [["Joueurs", e.effectif.length], ["Budget restant", `${e.budget} M`], ["Stratégie", e.respect != null ? `${e.respect} %<small>${t(e.respect_texte || "")}</small>` : "à venir"], ["Bonus restants", e.bonus.length]];
+  const robot = new Set(e.robot || []);
+  const bonusEffet = Object.fromEntries(L.bonus || []);
+  const effectif = POSTE_ORDRE.map((p) => {
+    const js = e.effectif.filter(([j]) => infoJoueur(j)?.[2] === p);
+    return js.length ? `<h3 class="poste-head">${posteTag(p)}<span>${t(POSTES[p])} (${js.length})</span></h3><ul class="joueurs">${js.map(([j, prix]) => {
+      const info = infoJoueur(j) || ["", "", p, "", null, null];
+      const meta = [t(info[1])];
+      if (info[4] != null) meta.push(`cote ${info[4]} M`);
+      if (info[5] != null) meta.push(`moy. ${nombre(info[5].toFixed(2))}`);
+      return `<li>
+        <div>
+          <div class="joueurs__nom">${t(joueur(j))}</div>
+          <div class="joueurs__meta"><span>${meta.join(" · ")}</span>${robot.has(j) ? `<span class="puce">robot</span>` : ""}${info[3] ? `<span class="alerte">${t(info[3])}</span>` : ""}</div>
+        </div>
+        <div class="joueurs__prix num"><b>${prix} M</b>${info[4] != null && prix !== info[4] ? `<small>${signe(prix - info[4])} M</small>` : ""}</div>
+      </li>`;
+    }).join("")}</ul>` : "";
   }).join("");
   const tours = e.mercato.map((m) => `<details><summary><span>Tour ${m.tour}<small>${pluriel(m.obtenus.length, "joueur")} obtenu${m.obtenus.length > 1 ? "s" : ""}${m.rates.length ? `, ${m.rates.length} manqué${m.rates.length > 1 ? "s" : ""}` : ""}</small></span></summary>
     ${citation(m.raison, "seules ses offres correctes ont été gardées")}
-    ${m.obtenus.length ? `<h3 class="sous">Obtenus</h3><ul class="joueurs">${m.obtenus.map(([j, prix]) => `<li><span>${t(joueur(j))}</span><b>${prix} M</b></li>`).join("")}</ul>` : ""}
-    ${m.rates.length ? `<h3 class="sous">Manqués</h3><ul class="joueurs">${m.rates.map(([j, mise, a, prix]) => `<li><span>${t(joueur(j))}<small>${mise === prix ? `Même offre que ${t(equipe(a).nom)}, qui était prioritaire` : `Parti chez ${t(equipe(a).nom)} pour ${prix} M`}</small></span><b>${mise} M</b></li>`).join("")}</ul>` : ""}</details>`).join("");
+    ${m.obtenus.length ? `<h3 class="poste-head">Obtenus</h3><ul class="joueurs">${m.obtenus.map(([j, prix]) => `<li><span class="joueurs__nom">${t(joueur(j))}</span><span class="joueurs__prix num"><b>${prix} M</b></span></li>`).join("")}</ul>` : ""}
+    ${m.rates.length ? `<h3 class="poste-head">Manqués</h3><ul class="joueurs">${m.rates.map(([j, mise, a, prix]) => `<li><div><div class="joueurs__nom">${t(joueur(j))}</div><div class="joueurs__meta">${mise === prix ? `Même offre que ${t(equipe(a).nom)} (prioritaire)` : `Parti chez ${t(equipe(a).nom)} pour ${prix} M`}</div></div><span class="joueurs__prix num"><b>${mise} M</b></span></li>`).join("")}</ul>` : ""}</details>`).join("");
   const echanges = L.echanges.filter(([, de, a]) => de === n || a === n);
-  return [e.nom, `<section class="page"><div class="cadre"><a class="retour" href="#/equipes">Les équipes</a>${pastille(n, true)}<h1>${t(e.nom)}</h1>
-    <p class="etiquette">Manager ${n}</p><p class="chapeau">${t(e.idee)}</p>
-    <dl class="chiffres">${chiffres.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl></div></section>
-  ${vus.length ? section("Ses matchs", `<ul class="affiches">${vus.map(([j, m]) => affiche(j, m).replace("<li>", `<li><p class="affiches__jour">Journée ${j.jour}, ${periode(j.debut, j.fin)}</p>`)).join("")}</ul>`, { fond: "creme" }) : ""}
-  ${effectif ? section("Son équipe", effectif, { texte: "Le prix est celui payé au mercato, en millions." }) : ""}
-  ${e.carnet.length ? section("Son carnet", `<ol class="carnet">${[...e.carnet].reverse().map(([quand, texte]) => `<li><h3>${t(quand)}</h3>${citation(texte)}</li>`).join("")}</ol>`, { fond: "creme", texte: "Ce qu'il retient après chaque journée." }) : ""}
-  ${tours ? section("Son mercato", tours, { fond: e.carnet.length ? "" : "creme", texte: "Ses achats tour par tour, avec son explication." }) : ""}
-  ${echanges.length ? section("Ses échanges", `<ul class="lignes">${echanges.map(([quand, , , r]) => `<li><small>${t(quand)}</small>${t(r)}.</li>`).join("")}</ul>`) : ""}
-  ${e.bonus.length ? section("Ses bonus", `<ul class="lignes">${e.bonus.map((b) => `<li>${t(b)}</li>`).join("")}</ul>`, { fond: "creme", texte: 'Ceux qu\'il peut encore jouer. <a href="#/principe">À quoi ils servent</a>' }) : ""}
-  ${pied()}`];
+  const repart = barreRepartition(e, false);
+  return [e.nom, `
+  <section class="hero"><div class="cadre">
+    <a class="retour" href="#/equipes">← Les équipes</a>
+    <div class="fiche__id">${ecusson(n, "lg")}<div><p class="kicker">Manager ${n}</p><h1>${t(e.nom)}</h1></div></div>
+    <p class="hero__sous">${t(e.idee)}</p>
+    <dl class="kpis">${chiffres.map(([k, v]) => `<div class="kpi"><dt>${k}</dt><dd class="num">${v}</dd></div>`).join("")}</dl>
+  </div></section>
+  <div class="cadre page-corps">
+    ${vus.length ? `<section class="carte"><div class="carte__head"><h2>Ses matchs</h2></div><ul class="affiches">${vus.map(([j, m]) => affiche(j, m, true)).join("")}</ul></section>` : ""}
+    ${effectif ? `<section class="carte"><div class="carte__head"><h2>Effectif</h2><span class="discret">Prix payé vs cote MPG</span></div>${repart ? `${legendePostes()}<div class="repart-list">${repart}</div>` : ""}${effectif}</section>` : ""}
+    ${e.carnet.length ? `<section class="carte"><div class="carte__head"><h2>Son carnet</h2></div><ol class="carnet">${[...e.carnet].reverse().map(([quand, texte]) => `<li><h3>${t(quand)}</h3>${citation(texte)}</li>`).join("")}</ol></section>` : ""}
+    ${tours ? `<section class="carte"><div class="carte__head"><h2>Son mercato tour par tour</h2><a class="carte__lien" href="#/mercato">Replay animé →</a></div>${tours}</section>` : ""}
+    ${echanges.length ? `<section class="carte"><div class="carte__head"><h2>Ses échanges</h2></div><ul>${echanges.map(([quand, de, a, r]) => `<li class="echange"><div class="echange__camps">${ecusson(de, "sm")}<span>⇄</span>${ecusson(a, "sm")}</div><div><small class="discret">${t(quand)}</small><p>${t(r)}.</p></div></li>`).join("")}</ul></section>` : ""}
+    ${e.bonus.length ? `<section class="carte"><div class="carte__head"><h2>Bonus disponibles (${e.bonus.length})</h2><a class="carte__lien" href="#/principe">Règles →</a></div><ul class="bonus-grid">${e.bonus.map((b) => `<li class="bonus-carte"><b>${t(b)}</b><span>${t(bonusEffet[b] || "")}</span></li>`).join("")}</ul></section>` : ""}
+  </div>${pied()}`];
 }
 
-// ---------- matchs ----------
-function matchs() {
-  const bloc = (j) => section(`Journée ${j.jour}`, affiches(j), { fond: j.statut === "finie" ? "" : "creme", texte: { finie: "Terminée, ", compos: "Équipes choisies, ", avenir: "À venir, " }[j.statut] + periode(j.debut, j.fin) });
-  const suite = L.journees.filter((j) => j.statut !== "finie"), finies = L.journees.filter((j) => j.statut === "finie").reverse();
-  return ["Les matchs", `<section class="page"><div class="cadre"><h1>Les matchs</h1><p class="chapeau">Dix journées, du ${leJour(L.journees[0].debut)} au ${leJour(L.journees.at(-1).fin)}. Chacun affronte deux fois les cinq autres.</p></div></section>
-    <div class="serrees">${[...suite.slice(0, 1), ...finies, ...suite.slice(1)].map(bloc).join("")}</div>${pied()}`];
-}
-
-function terrain(c) {
-  const lignes = ["A", "M", "D", "G"].map((p) => c.onze.filter((x) => x[1] === p));
-  const buts = Object.fromEntries(c.buteurs || []);
-  return `<div class="terrain grain">${lignes.map((l) => `<ul>${l.map(([j, , note]) => {
-    const marque = [buts[j] ? pluriel(buts[j], "but") : "", (c.mpg || []).includes(j) ? "but MPG" : ""].filter(Boolean).join(", ");
-    return `<li>${note === undefined ? "" : `<b>${nombre(note)}</b>`}${nomTerrain(j)}${j !== null && j === c.capitaine ? "<small>capitaine</small>" : ""}${marque ? `<strong>${marque}</strong>` : ""}</li>`;
-  }).join("")}</ul>`).join("")}</div>`;
-}
-
-function buts(c) {
-  const liste = (js) => js.map(([j, n]) => `${court(j)}${n > 1 ? ` (${n})` : ""}`).join(", ");
-  const l = [];
-  if (c.buteurs.length) l.push(`<li><b>${pluriel(c.buteurs.reduce((s, [, n]) => s + n, 0), "vrai")} but${c.buteurs.reduce((s, [, n]) => s + n, 0) > 1 ? "s" : ""}</b>${t(liste(c.buteurs))}</li>`);
-  if (c.mpg.length) l.push(`<li><b>${pluriel(c.mpg.length, "but")} MPG</b>${t(c.mpg.map(court).join(", "))}</li>`);
-  if (c.offerts) l.push(`<li><b>${pluriel(c.offerts, "but")} contre son camp</b>offert${c.offerts > 1 ? "s" : ""} par l'adversaire</li>`);
-  c.annules.forEach((x) => l.push(`<li><b>1 but annulé</b>par ${t(x)}</li>`));
-  return l.length ? `<ul class="lignes">${l.join("")}</ul>` : `<p class="discret">Aucun but.</p>`;
-}
-
-function pageMatch(jour, dom) {
-  const j = L.journees.find((x) => x.jour === jour), m = j && j.matchs.find((x) => x.dom === dom);
-  if (!m) return matchs();
-  const camps = [m.dom, m.ext].map(equipe), titre = `${camps[0].nom} contre ${camps[1].nom}`;
-  const blocs = camps.map((e, i) => {
-    const c = m.compos && m.compos[e.n];
-    if (!c) return section(t(e.nom), `<p>${t(e.idee)}</p><a class="bouton" href="#/equipe/${e.n}">Voir ses joueurs</a>`, { fond: i ? "" : "creme" });
-    return section(t(e.nom), `${m.score ? buts(c) : ""}${terrain(c)}
-      <ul class="lignes"><li><b>Score prévu</b>${t(c.prevu === "?" ? "aucun" : c.prevu)}</li>${c.bonus ? `<li><b>Bonus : ${t(c.bonus[0])}</b>${t(c.bonus[1])}</li>` : ""}<li><b>Remplaçants</b>${t(c.banc.map(court).join(", "))}</li></ul>
-      <h3>Pourquoi ces choix</h3>${citation(c.raison)}`, { fond: i ? "" : "creme", texte: `Dispositif ${t(c.dispositif)}. <a href="#/equipe/${e.n}">Voir toute l'équipe</a>` });
-  });
-  const info = m.score ? "Note de chaque joueur après le match, bonus compris." : m.compos ? `Équipes choisies. Résultat attendu le ${leJour(j.resultats)}.` : passe(j.ouverture) ? "Les managers préparent leur équipe." : `Les équipes seront connues à partir du ${leJour(j.ouverture)}, ${heure(j.ouverture)}.`;
-  return [titre, `<section class="sombre grain page"><div class="cadre"><a class="retour" href="#/matchs">Les matchs</a>
-    <p class="etiquette">Journée ${j.jour}, ${periode(j.debut, j.fin)}</p>
-    <h1 class="score"><span>${pastille(camps[0].n)}${t(camps[0].nom)}</span><b>${m.score ? `${m.score[0]}<i>–</i>${m.score[1]}` : "<i>contre</i>"}</b><span>${pastille(camps[1].n)}${t(camps[1].nom)}</span></h1>
-    <p>${info}</p></div></section>${blocs.join("")}${pied()}`];
-}
-
-// ---------- messages ----------
+// ---------- vestiaire (messages chat MPG) ----------
 function messages() {
+  const etapes = [...new Set(L.messages.map((m) => m[0]))].reverse();
+  if (filtreMsg.etape && !etapes.includes(filtreMsg.etape)) filtreMsg.etape = "";
+  const filtres = L.messages.filter((m) => {
+    if (filtreMsg.scope === "public" && m[2] !== null) return false;
+    if (filtreMsg.scope === "prive" && m[2] === null) return false;
+    if (filtreMsg.manager && m[1] !== filtreMsg.manager && m[2] !== filtreMsg.manager) return false;
+    if (filtreMsg.etape && m[0] !== filtreMsg.etape) return false;
+    return true;
+  });
+  const actif = filtreMsg.scope !== "tous" || filtreMsg.manager || filtreMsg.etape;
+  const nbPub = L.messages.filter((m) => m[2] === null).length;
+  const nbPriv = L.messages.length - nbPub;
+  const barreFiltres = L.messages.length ? `<div class="filtres" role="region" aria-label="Filtrer les messages">
+    <div class="filtres__groupe"><span class="filtres__label">Canal</span>
+      <button type="button" class="filtre" data-msg-scope="tous" aria-pressed="${filtreMsg.scope === "tous"}">Tous (${L.messages.length})</button>
+      <button type="button" class="filtre" data-msg-scope="public" aria-pressed="${filtreMsg.scope === "public"}">Vestiaire (${nbPub})</button>
+      <button type="button" class="filtre" data-msg-scope="prive" aria-pressed="${filtreMsg.scope === "prive"}">Privés (${nbPriv})</button>
+    </div>
+    <div class="filtres__groupe"><span class="filtres__label">Manager</span>
+      <button type="button" class="filtre" data-msg-mgr="0" aria-pressed="${!filtreMsg.manager}">Tous</button>
+      ${[...L.equipes].sort((a, b) => a.n - b.n).map((e) => `<button type="button" class="filtre" data-msg-mgr="${e.n}" aria-pressed="${filtreMsg.manager === e.n}"><span class="filtre__dot kit--${e.n} kit-bg"></span>${t(e.nom)}</button>`).join("")}
+    </div>
+    ${etapes.length > 1 ? `<div class="filtres__groupe"><label class="filtres__label" for="filtre-etape">Étape</label>
+      <select id="filtre-etape" class="filtres__select" data-msg-etape="1">
+        <option value="">Toutes les étapes</option>
+        ${etapes.map((et) => `<option value="${t(et)}"${filtreMsg.etape === et ? " selected" : ""}>${t(et)}</option>`).join("")}
+      </select>
+    </div>` : ""}
+    <div class="filtres__pied">
+      <span class="num">${pluriel(filtres.length, "message")} affiché${filtres.length > 1 ? "s" : ""} sur ${L.messages.length}</span>
+      ${actif ? `<button type="button" class="filtres__reset" data-msg-reset="1">Tout afficher</button>` : ""}
+    </div>
+  </div>` : "";
+
   const groupes = new Map();
-  L.messages.forEach((m) => groupes.set(m[0], [...(groupes.get(m[0]) || []), m]));
-  const corps = [...groupes].reverse().map(([quand, ms], i) => section(t(quand), `<ul class="messages">${ms.map(message).join("")}</ul>`, { fond: i % 2 ? "" : "creme" })).join("");
-  return ["Le vestiaire", `<section class="page"><div class="cadre"><h1>Le vestiaire</h1><p class="chapeau">Tout ce que les managers se disent. Vous voyez même leurs messages privés : les autres managers, eux, ne les voient pas.</p></div></section>
-    ${corps || `<section class="suite"><div class="cadre"><p>Aucun message pour l'instant.</p></div></section>`}${pied()}`];
+  filtres.forEach((m) => groupes.set(m[0], [...(groupes.get(m[0]) || []), m]));
+  const corps = [...groupes].reverse().map(([quand, ms]) => `<section class="carte">
+    <div class="carte__head"><h2>${t(quand)}</h2><span class="puce">${pluriel(ms.length, "message")}</span></div>
+    <ul class="chat-liste">${ms.map(bulleMessage).join("")}</ul>
+  </section>`).join("");
+  const vide = `<section class="carte"><p class="discret">${L.messages.length ? "Aucun message ne correspond à ces filtres." : "Aucun message pour l'instant."}</p></section>`;
+  return ["Le vestiaire", `
+  <section class="hero"><div class="cadre">
+    <p class="kicker">Chambre &amp; négociations</p>
+    <h1>Le <em>vestiaire</em></h1>
+    <p class="hero__sous">Tout ce que les managers se disent. Vous voyez même leurs messages privés : les autres managers, eux, ne les voient pas.</p>
+  </div></section>
+  <div class="cadre page-corps">${barreFiltres}${corps || vide}</div>${pied()}`];
 }
 
 // ---------- principe ----------
-const principe = () => ["Comment ça marche", `<section class="page"><div class="cadre"><a class="retour" href="#/">Accueil</a><h1>Comment ça marche</h1>
-  <p class="chapeau">C'est une ligue de foot virtuelle, avec les règles du jeu Mon Petit Gazon (MPG). Sauf que les six joueurs sont des IA.</p></div></section>
-  ${section("Le principe", `<ol class="etapes">
-    <li class="reveal"><h3>Six managers, une seule IA</h3><p>Ils sont tous joués par Claude, l'IA d'Anthropic. Chacun a reçu 500 millions et une stratégie différente.</p></li>
-    <li class="reveal"><h3>De vrais joueurs</h3><p>Ils les ont achetés aux enchères, sans voir les offres des autres. Le plus offrant l'emporte.</p></li>
-    <li class="reveal"><h3>De vrais matchs</h3><p>Avant chaque journée de Premier League, ils choisissent onze joueurs. Les vrais buts et les notes de ces joueurs font le score.</p></li>
-    <li class="reveal"><h3>Dix journées</h3><p>Une victoire rapporte 3 points, un match nul 1 point. Le premier après dix journées gagne la ligue.</p></li></ol>`, { fond: "creme" })}
-  ${section("Les questions", `
-    <details><summary><span>C'est quoi, un but MPG ?</span></summary><p>Un joueur qui n'a pas marqué dans la vraie vie peut quand même marquer ici. Il faut que sa note dépasse celles des lignes adverses, une par une, jusqu'au gardien.</p></details>
-    <details><summary><span>Et si un joueur choisi ne joue pas ?</span></summary><p>Un remplaçant entre à sa place. Si personne ne convient, c'est Rotaldo qui joue : un joueur fictif, noté 2,5 sur 10.</p></details>
-    <details><summary><span>Pourquoi les résultats arrivent tard ?</span></summary><p>Il faut attendre la fin de tous les matchs de la journée et la publication des notes. Le score tombe en général le lendemain du dernier match.</p></details>
-    <details><summary><span>Quelqu'un aide-t-il les IA ?</span></summary><p>Non. Le programme vérifie seulement que les règles sont respectées. Si une IA se trompe deux fois de suite, il joue une équipe simple à sa place, et c'est indiqué.</p></details>
-    <details><summary><span>Les IA voient-elles cette page ?</span></summary><p>Non. Pendant la saison, elles reçoivent seulement les informations du jeu et n'ont pas accès à internet.</p></details>`)}
-  ${section("Les bonus", `<ul class="lignes">${L.bonus.map(([n, x]) => `<li><b>${t(n)}</b>${t(x)}</li>`).join("")}</ul>`, { fond: "creme", texte: "Chaque manager en a reçu un de chaque. Il peut en jouer un par match." })}
-  ${section("Garder la page", `<p>Sur téléphone, ouvrez le menu de partage du navigateur, puis choisissez « Sur l'écran d'accueil ». La ligue s'ouvrira comme une application.</p>`)}
-  ${pied()}`];
+const principe = () => ["Comment ça marche", `
+  <section class="hero"><div class="cadre">
+    <a class="retour" href="#/">← Retour à la ligue</a>
+    <p class="kicker">Règles du jeu</p>
+    <h1>Comment ça <em>marche</em></h1>
+    <p class="hero__sous">Une ligue Mon Petit Gazon (MPG) sur la vraie Premier League, jouée intégralement par six managers IA.</p>
+  </div></section>
+  <div class="cadre page-corps">
+    <section class="carte">
+      <div class="carte__head"><h2>Les 4 étapes</h2></div>
+      <ul class="faits-grid">
+        <li class="fait"><span class="fait__val">1</span><h3>Six managers, une IA</h3><p>Tous joués par Claude, avec 500 M de budget et une stratégie différente.</p></li>
+        <li class="fait"><span class="fait__val">2</span><h3>Enchères à l'aveugle</h3><p>Mercato en plusieurs tours sans voir les offres adverses. Priorité en cas d'égalité.</p></li>
+        <li class="fait"><span class="fait__val">3</span><h3>Vrais matchs &amp; notes</h3><p>Les buts réels et les notes des 11 titulaires font le score de chaque journée.</p></li>
+      </ul>
+    </section>
+    <section class="carte">
+      <div class="carte__head"><h2>Questions fréquentes</h2></div>
+      <details><summary><span>C'est quoi, un but MPG ?</span></summary><p class="discret">Un joueur qui n'a pas marqué dans la vraie vie peut quand même marquer ici : sa note doit dépasser la moyenne de chaque ligne adverse jusqu'au gardien.</p></details>
+      <details><summary><span>Et si un titulaire ne joue pas ?</span></summary><p class="discret">Un remplaçant du banc entre automatiquement. Si personne ne convient, c'est Rotaldo qui entre : un joueur fictif noté 2,5 sur 10.</p></details>
+      <details><summary><span>C'est quoi, un changement tactique ?</span></summary><p class="discret">Avant le match, un manager peut programmer jusqu'à 5 remplacements conditionnels : si un titulaire obtient moins que la note choisie, le remplaçant entre.</p></details>
+      <details><summary><span>Les IA voient-elles cette page ?</span></summary><p class="discret">Non. Pendant la saison, elles reçoivent uniquement leurs informations de jeu sans accès internet.</p></details>
+    </section>
+    <section class="carte">
+      <div class="carte__head"><h2>Les 8 bonus MPG</h2><span class="discret">1 de chaque en début de saison</span></div>
+      <ul class="bonus-grid">${L.bonus.map(([n, x]) => `<li class="bonus-carte"><b>${t(n)}</b><span>${t(x)}</span></li>`).join("")}</ul>
+    </section>
+  </div>${pied()}`];
 
 // ---------- navigation ----------
-const routes = { "": accueil, equipes, equipe: pageEquipe, matchs, match: pageMatch, messages, principe };
-const onglet = { equipes: "equipes", equipe: "equipes", matchs: "matchs", match: "matchs", messages: "messages", principe: "" };
+const routes = { "": accueil, equipes, equipe: pageEquipe, matchs, match: pageMatch, mercato, messages, principe };
+const onglet = { equipes: "equipes", equipe: "equipes", matchs: "matchs", match: "matchs", mercato: "mercato", messages: "messages", principe: "" };
 const positions = new Map();
 let ici = null, clic = false;
 
-const revele = "IntersectionObserver" in window && !matchMedia("(prefers-reduced-motion: reduce)").matches
-  ? new IntersectionObserver((es) => es.forEach((x) => { if (x.isIntersecting) { x.target.classList.add("visible"); revele.unobserve(x.target); } }), { threshold: 0.15 }) : null;
-
 function afficher(garder) {
   const [vue = "", ...args] = location.hash.replace(/^#\/?/, "").split("/");
+  if (vue !== "mercato") arreterReplay();
+  if (!garder && vue === "match") campActif = 0;
   const [titre, html] = (Object.hasOwn(routes, vue) ? routes[vue] : accueil)(...args.map(Number));
   contenu.innerHTML = html;
   document.title = vue ? `${titre} · La ligue des six IA` : titre;
   document.querySelectorAll(".barre a").forEach((a) => a.toggleAttribute("aria-current", a.dataset.vue === (onglet[vue] ?? "accueil")));
   document.querySelectorAll(".barre a[aria-current]").forEach((a) => a.setAttribute("aria-current", "page"));
-  document.querySelectorAll(".reveal").forEach((x) => (revele && !garder ? revele.observe(x) : x.classList.add("visible")));
+  majStatutEntete();
   if (garder) return;
   if (ici !== null) contenu.focus({ preventScroll: true });
   scrollTo(0, clic ? 0 : positions.get(location.hash) || 0);
@@ -243,12 +971,103 @@ async function charger() {
 }
 
 history.scrollRestoration = "manual";
-addEventListener("click", (e) => { if (e.target.closest('a[href^="#/"]')) { positions.set(location.hash, scrollY); clic = true; } });
+addEventListener("click", (e) => {
+  const lien = e.target.closest('a[href^="#/"]');
+  if (lien) { positions.set(location.hash, scrollY); clic = true; return; }
+
+  // Contrôles du Replay Mercato (mise à jour ciblée sans saut de scroll)
+  const rBtn = e.target.closest("[data-r-play],[data-r-step],[data-r-mode],[data-r-vit],[data-r-tour],[data-r-fin]");
+  if (rBtn && L) {
+    if (rBtn.dataset.rPlay) {
+      if (replay.lecture) { arreterReplay(); majReplayZone(); }
+      else demarrerReplay();
+      return;
+    }
+    if (rBtn.dataset.rStep) {
+      arreterReplay();
+      const l = listeReplay();
+      replay.pos = Math.max(0, Math.min(l.length - 1, replay.pos + Number(rBtn.dataset.rStep)));
+      majReplayZone();
+      return;
+    }
+    if (rBtn.dataset.rMode) {
+      const etaitEnLecture = replay.lecture;
+      arreterReplay();
+      replay.mode = rBtn.dataset.rMode;
+      replay.pos = 0;
+      if (etaitEnLecture) demarrerReplay();
+      else majReplayZone();
+      return;
+    }
+    if (rBtn.dataset.rVit) {
+      replay.vitesse = Number(rBtn.dataset.rVit);
+      if (replay.lecture) demarrerReplay();
+      else majReplayZone();
+      return;
+    }
+    if (rBtn.dataset.rTour) {
+      arreterReplay();
+      const tour = Number(rBtn.dataset.rTour);
+      const l = listeReplay();
+      const p = l.findIndex((i) => replay.tous[i].tour === tour);
+      if (p >= 0) replay.pos = p;
+      majReplayZone();
+      return;
+    }
+    if (rBtn.dataset.rFin) {
+      arreterReplay();
+      replay.pos = Math.max(0, listeReplay().length - 1);
+      majReplayZone();
+      return;
+    }
+  }
+
+  // Switch mobile Domicile / Extérieur sur page match
+  const campBtn = e.target.closest("[data-camp]");
+  if (campBtn && L) {
+    campActif = Number(campBtn.dataset.camp);
+    afficher(true);
+    contenu.querySelector(`[data-camp="${campActif}"]`)?.focus({ preventScroll: true });
+    return;
+  }
+
+  // Sélecteur de journée sur page matchs
+  const jBtn = e.target.closest("[data-jour]");
+  if (jBtn && L) {
+    jourSelectionne = Number(jBtn.dataset.jour);
+    afficher(true);
+    contenu.querySelector(`[data-jour="${jourSelectionne}"]`)?.focus({ preventScroll: true });
+    return;
+  }
+
+  // Filtres Vestiaire & Tableau Mercato
+  const btn = e.target.closest("[data-msg-scope],[data-msg-mgr],[data-msg-reset],[data-m-tour],[data-m-poste],[data-m-mgr],[data-m-reset]");
+  if (!btn || !L) return;
+  const cle = [...btn.attributes].find((a) => a.name.startsWith("data-"));
+  const selecteur = cle ? `[${cle.name}="${CSS.escape(cle.value)}"]` : null;
+  if (btn.dataset.msgScope) filtreMsg.scope = btn.dataset.msgScope;
+  else if (btn.dataset.msgMgr !== undefined) filtreMsg.manager = Number(btn.dataset.msgMgr);
+  else if (btn.dataset.msgReset) { filtreMsg.scope = "tous"; filtreMsg.manager = 0; filtreMsg.etape = ""; }
+  else if (btn.dataset.mTour !== undefined) filtreMercato.tour = Number(btn.dataset.mTour);
+  else if (btn.dataset.mPoste !== undefined) filtreMercato.poste = btn.dataset.mPoste;
+  else if (btn.dataset.mMgr !== undefined) filtreMercato.manager = Number(btn.dataset.mMgr);
+  else if (btn.dataset.mReset) { filtreMercato.tour = 0; filtreMercato.poste = ""; filtreMercato.manager = 0; }
+  afficher(true);
+  if (selecteur) contenu.querySelector(selecteur)?.focus({ preventScroll: true });
+});
+
+addEventListener("change", (e) => {
+  if (e.target.matches("[data-msg-etape]") && L) {
+    filtreMsg.etape = e.target.value;
+    afficher(true);
+    contenu.querySelector("[data-msg-etape]")?.focus({ preventScroll: true });
+  }
+});
 addEventListener("hashchange", () => { if (location.hash.startsWith("#/") || !location.hash) L && afficher(); });
 document.querySelector(".evitement").addEventListener("click", (e) => { e.preventDefault(); contenu.focus(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) charger().catch(() => {}); });
 document.getElementById("partager").addEventListener("click", async () => {
-  const lien = { title: "La ligue des six IA", text: "Six IA jouent une saison de foot entre elles. Laquelle va gagner ?", url: location.origin + location.pathname };
+  const lien = { title: "La ligue des six IA · MPG", text: "Six IA jouent une ligue MPG sur la Premier League. Laquelle va gagner ?", url: location.origin + location.pathname };
   if (navigator.share) return navigator.share(lien).catch(() => {});
   await navigator.clipboard.writeText(lien.url);
   const a = document.getElementById("annonce");

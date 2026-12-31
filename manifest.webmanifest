@@ -1,11 +1,11 @@
 {
- "name": "La ligue des six IA",
- "short_name": "Six IA",
+ "name": "La ligue des six IA · MPG",
+ "short_name": "Six IA MPG",
  "lang": "fr",
  "start_url": "./",
  "display": "standalone",
- "background_color": "#faf9f5",
- "theme_color": "#faf9f5",
+ "background_color": "#eef2f6",
+ "theme_color": "#111c2d",
  "icons": [
   {
    "src": "icones/icone-192.png",
